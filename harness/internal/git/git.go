@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	cryptossh "golang.org/x/crypto/ssh"
 	xproxy "golang.org/x/net/proxy"
@@ -72,7 +74,7 @@ func probeSSHSetup(ctx context.Context, cred *Credentials) error {
 	ctx, cancel := context.WithTimeout(ctx, sshSetupTimeout)
 	defer cancel()
 
-	addr := hostWithPort(ep)
+	addr := effectiveHostWithPort(ep)
 	conn, err := dialSSH(ctx, ep, addr)
 	if err != nil {
 		return fmt.Errorf("connect %s: %w", addr, err)
@@ -131,6 +133,100 @@ func dialSSH(ctx context.Context, ep *transport.Endpoint, addr string) (net.Conn
 		return nil, fmt.Errorf("proxy dialer for %s does not support contexts", proxyURL.Scheme)
 	}
 	return ctxDialer.DialContext(ctx, "tcp", addr)
+}
+
+// LimitSSHHandshake bounds SSH connection setup — the TCP dial and the
+// handshake — for every go-git operation, and returns a function that
+// removes the bound again. Call once at startup, before any Git
+// goroutines, as ConfigureProxy is.
+//
+// The probe above proves setup on its own connection, but the operation
+// then opens a fresh one, and a server need not behave the same way
+// twice: one that answers the probe and then accepts the clone's
+// connection without sending an SSH identification string stalls the
+// run again. Pushes and watcher pushes open their own connections too.
+//
+// The bound is applied where those connections are actually made.
+// go-git's ssh transport dials and handshakes inside session creation —
+// the runner's Command runs connect() before the session is returned —
+// so wrapping NewUploadPackSession and NewReceivePackSession bounds
+// setup for every consumer of the protocol, and only setup: once the
+// session exists, the transfer proceeds without a deadline, exactly as
+// it must, because a large repository is legitimately slow. There is
+// nothing to clear after the handshake; the deadline never covers it.
+//
+// go-git offers no hook to put a deadline on the connection itself —
+// dial is unexported and ssh.ClientConfig.Timeout covers the TCP dial
+// only — so the session creation runs under a timer instead. On
+// timeout, the goroutine holding the half-open connection remains
+// until the server or the OS closes it; x/net's own proxy dialer makes
+// the same tradeoff and documents the same caveat. When the session
+// does eventually materialize, a reaper closes it, so nothing leaks
+// past the connection's own lifetime.
+func LimitSSHHandshake() func() {
+	old := client.Protocols["ssh"]
+	if old == nil {
+		return func() {}
+	}
+	client.InstallProtocol("ssh", &sshHandshakeLimiter{inner: old})
+	return func() { client.InstallProtocol("ssh", old) }
+}
+
+// sshHandshakeLimiter wraps the installed SSH transport so that session
+// creation — dial plus handshake — cannot run unbounded.
+type sshHandshakeLimiter struct {
+	inner transport.Transport
+}
+
+func (l *sshHandshakeLimiter) NewUploadPackSession(
+	ep *transport.Endpoint, auth transport.AuthMethod,
+) (transport.UploadPackSession, error) {
+	return boundedSession(func() (transport.UploadPackSession, error) {
+		return l.inner.NewUploadPackSession(ep, auth)
+	}, ep)
+}
+
+func (l *sshHandshakeLimiter) NewReceivePackSession(
+	ep *transport.Endpoint, auth transport.AuthMethod,
+) (transport.ReceivePackSession, error) {
+	return boundedSession(func() (transport.ReceivePackSession, error) {
+		return l.inner.NewReceivePackSession(ep, auth)
+	}, ep)
+}
+
+// boundedSession runs open under the setup timeout. It is generic over
+// the two session interfaces, which share no common supertype.
+func boundedSession[T any](open func() (T, error), ep *transport.Endpoint) (T, error) {
+	type outcome struct {
+		session T
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		session, err := open()
+		done <- outcome{session, err}
+	}()
+
+	timer := time.NewTimer(sshSetupTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.session, r.err
+	case <-timer.C:
+		// If the session ever does appear, close it: a session the run
+		// has already given up on must not sit on the remote holding a
+		// connection it will never use.
+		go func() {
+			r := <-done
+			if c, ok := any(r.session).(io.Closer); ok && r.err == nil {
+				_ = c.Close()
+			}
+		}()
+		var zero T
+		return zero, fmt.Errorf(
+			"ssh connection setup for %s did not complete within %s",
+			ep.String(), sshSetupTimeout)
+	}
 }
 
 func Clone(ctx context.Context, cred *Credentials, destDir string) (*gogit.Repository, error) {

@@ -211,6 +211,11 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	red.addSecrets(proxyPolicy.Secrets()...)
 	restoreGitProxy := git.ConfigureProxy(proxyPolicy.GitProxy)
 	defer restoreGitProxy()
+	// Bounds the dial and handshake of every SSH connection go-git
+	// opens — clone, pushes, watcher pushes — without capping the
+	// transfers themselves.
+	restoreSSHHandshakeBudget := git.LimitSSHHandshake()
+	defer restoreSSHHandshakeBudget()
 
 	mavenProxyWarning, err = prepareMavenSettings(hubClient, cfg.AppID, red, proxyPolicy.HubProxies()...)
 	if err != nil {

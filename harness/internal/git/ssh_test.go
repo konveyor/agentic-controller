@@ -5,10 +5,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -400,4 +403,249 @@ func TestProbeDialConnectsDirectlyWithoutProxy(t *testing.T) {
 		t.Fatalf("dialSSH() error = %v, want a direct connection", err)
 	}
 	_ = conn.Close()
+}
+
+// stubSSHConfig stands in for the system ssh_config that go-git's
+// DefaultSSHConfig reads, so destination resolution is deterministic in
+// tests regardless of what the developer's own ~/.ssh/config contains.
+type stubSSHConfig struct{ hostname, port string }
+
+func (s stubSSHConfig) Get(alias, key string) string {
+	switch key {
+	case "Hostname":
+		return s.hostname
+	case "Port":
+		return s.port
+	}
+	return ""
+}
+
+// installSSHConfig swaps go-git's DefaultSSHConfig for the duration of
+// the test. Both the harness's own resolution and go-git's dial read
+// the same variable, so stubbing it moves both together.
+func installSSHConfig(t *testing.T, cfg stubSSHConfig) {
+	t.Helper()
+	orig := gitssh.DefaultSSHConfig
+	gitssh.DefaultSSHConfig = cfg
+	t.Cleanup(func() { gitssh.DefaultSSHConfig = orig })
+}
+
+// The probe and the host key pinning must resolve the URL through
+// ssh_config the way go-git's dial does. go-git maps Hostname and Port
+// through DefaultSSHConfig before connecting — the standard workaround
+// for blocked port 22 — so anything that predicts the connection from
+// the bare URL describes a server the clone never talks to. A probe
+// that dials the URL's host while the clone dials the mapped one fails
+// a repository the clone can reach.
+func TestProbeUsesSSHConfigDestination(t *testing.T) {
+	installSSHConfig(t, stubSSHConfig{}) // no mapping: deterministic base
+
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+
+	reached := make(chan struct{}, 1)
+	go func() {
+		for {
+			conn, err := target.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+			_ = conn.Close() // no SSH server; the probe will fail past routing
+		}
+	}()
+
+	// Map a public-looking host onto the local listener, as an image
+	// shipping an ssh_config for a port-22-blocked network would.
+	port := strconv.Itoa(target.Addr().(*net.TCPAddr).Port)
+	installSSHConfig(t, stubSSHConfig{hostname: "127.0.0.1", port: port})
+
+	cred := &Credentials{
+		RepoURL:      "ssh://git@forge.example.com/acme/app.git",
+		PrivateKey:   testPrivateKey(t),
+		IdentityName: "ssh",
+	}
+
+	err = probeSSHSetup(context.Background(), cred)
+	if err == nil {
+		t.Fatal("probe should fail: the mapped target runs no SSH server")
+	}
+	if !strings.Contains(err.Error(), target.Addr().String()) {
+		t.Errorf("probe error = %q; it should name the mapped address %s, "+
+			"not the URL's host", err, target.Addr())
+	}
+
+	select {
+	case <-reached:
+	default:
+		t.Fatal("probe never reached the ssh_config-mapped destination")
+	}
+}
+
+// Host key pins are keyed by the address actually connected to, which
+// after ssh_config mapping is not the URL's host. A pin registered
+// under the URL host would never match, and the algorithms list would
+// come back empty — the failure the first review round fixed for the
+// unmapped case.
+func TestHostKeyPinUsesSSHConfigDestination(t *testing.T) {
+	installSSHConfig(t, stubSSHConfig{}) // no mapping: deterministic base
+
+	hostPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := cryptossh.NewPublicKey(hostPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pin the key under an address on a port nothing listens on: the
+	// lookup is by name, so the pin is found without a connection.
+	pinned := "[127.0.0.1]:2222"
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	entry := pinned + " " + string(cryptossh.MarshalAuthorizedKey(sshPub))
+	if err := os.WriteFile(kh, []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(knownHostsEnv, kh)
+
+	installSSHConfig(t, stubSSHConfig{hostname: "127.0.0.1", port: "2222"})
+
+	cred := &Credentials{
+		RepoURL:      "ssh://git@forge.example.com/acme/app.git",
+		PrivateKey:   testPrivateKey(t),
+		IdentityName: "ssh",
+	}
+	auth, err := cred.Auth()
+	if err != nil {
+		t.Fatalf("Auth() error = %v", err)
+	}
+	cfg, err := auth.(gitssh.AuthMethod).ClientConfig()
+	if err != nil {
+		t.Fatalf("ClientConfig() error = %v", err)
+	}
+	if len(cfg.HostKeyAlgorithms) == 0 {
+		t.Fatal("HostKeyAlgorithms is empty; the pin was looked up under " +
+			"the URL host instead of the ssh_config-mapped address")
+	}
+}
+
+// The probe passing is not the end of the story: the clone opens its
+// own connection afterwards, and a server need not behave the same way
+// twice. This one completes the probe's handshake and then goes silent
+// on the clone's connection — the case the transport-level bound exists
+// for. Without it, the clone blocks in the handshake with nothing to
+// interrupt it, which is what review reproduced.
+func TestCloneHandshakeBoundedAfterProbePasses(t *testing.T) {
+	installSSHConfig(t, stubSSHConfig{}) // no mapping: deterministic base
+
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := cryptossh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pin the server's host key so the probe completes verification.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	addr := "[127.0.0.1]:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	hostPub, err := cryptossh.NewPublicKey(hostPriv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	entry := addr + " " + string(cryptossh.MarshalAuthorizedKey(hostPub))
+	if err := os.WriteFile(kh, []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(knownHostsEnv, kh)
+
+	var conns atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if conns.Add(1) == 1 {
+				go serveSSHHandshake(conn, hostSigner)
+				continue
+			}
+			// Every later connection: accept and say nothing. Held
+			// open until the test process exits; the client side has
+			// no deadline of its own below the harness.
+			go func(c net.Conn) {
+				_, _ = io.Copy(io.Discard, c)
+			}(conn)
+		}
+	}()
+
+	oldDial, oldSetup := sshDialTimeout, sshSetupTimeout
+	sshDialTimeout, sshSetupTimeout = 8*time.Second, 500*time.Millisecond
+	t.Cleanup(func() { sshDialTimeout, sshSetupTimeout = oldDial, oldSetup })
+
+	restoreLimiter := LimitSSHHandshake()
+	t.Cleanup(restoreLimiter)
+
+	cred := &Credentials{
+		RepoURL:      "ssh://git@127.0.0.1:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port) + "/acme/app.git",
+		PrivateKey:   testPrivateKey(t),
+		IdentityName: "ssh",
+	}
+
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := Clone(context.Background(), cred, filepath.Join(t.TempDir(), "repo"))
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Clone should fail: the clone's own connection gets no SSH handshake")
+		}
+		if !strings.Contains(err.Error(), "did not complete within") {
+			t.Fatalf("Clone error = %v; want the setup bound to fire", err)
+		}
+		if elapsed := time.Since(start); elapsed > 20*time.Second {
+			t.Errorf("Clone took %s; the handshake bound did not apply", elapsed)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Clone hung: the handshake after the probe is not bounded")
+	}
+}
+
+// serveSSHHandshake completes a server-side SSH handshake on conn and
+// then holds the connection open, rejecting channels, until the client
+// goes away.
+func serveSSHHandshake(conn net.Conn, hostSigner cryptossh.Signer) {
+	defer func() { _ = conn.Close() }()
+	cfg := &cryptossh.ServerConfig{
+		PublicKeyCallback: func(cryptossh.ConnMetadata, cryptossh.PublicKey) (*cryptossh.Permissions, error) {
+			return nil, nil
+		},
+	}
+	cfg.AddHostKey(hostSigner)
+	sconn, chans, reqs, err := cryptossh.NewServerConn(conn, cfg)
+	if err != nil {
+		return
+	}
+	defer func() { _ = sconn.Close() }()
+	go cryptossh.DiscardRequests(reqs)
+	for ch := range chans {
+		_ = ch.Reject(cryptossh.Prohibited, "")
+	}
 }

@@ -135,7 +135,7 @@ func (c *Credentials) sshAuth(ep *transport.Endpoint) (transport.AuthMethod, err
 		return nil, fmt.Errorf("parse private key from identity %q: %w", c.IdentityName, err)
 	}
 
-	cb, algos, err := hostKeyPolicy(hostWithPort(ep))
+	cb, algos, err := hostKeyPolicy(effectiveHostWithPort(ep))
 	if err != nil {
 		return nil, err
 	}
@@ -173,9 +173,39 @@ func (a *sshAuthMethod) ClientConfig() (*cryptossh.ClientConfig, error) {
 	return cfg, nil
 }
 
-// hostWithPort is the address known_hosts is keyed by, and the one
-// go-git dials. An omitted port is SSH's default.
-func hostWithPort(ep *transport.Endpoint) string {
+// effectiveHostWithPort is the address go-git actually dials for an SSH
+// endpoint, and the one known_hosts entries and host key algorithms are
+// keyed by.
+//
+// go-git resolves the URL's host and port through DefaultSSHConfig —
+// the system ssh_config — before dialling, so a HostName/Port mapping
+// there (the standard workaround for blocked port 22: mapping a forge
+// to ssh.github.com:443) changes where the clone connects. Anything
+// that predicts or pins against the connection must resolve the same
+// way or it describes a different server than the one go-git reaches:
+// a probe would refuse a repository the clone can use, and a
+// known_hosts pin would be looked up under a name nothing connects by.
+//
+// The ssh_config branch replicates go-git's
+// doGetHostWithPortFromSSHConfig verbatim, quirks included: it only
+// applies when Hostname is mapped, a mapped host without a Port mapping
+// keeps the URL's port even when that is zero, and the default port is
+// only filled in when no mapping applies. Sharing the warts is the
+// point — the contract is "where go-git will connect", not "where SSH
+// ought to connect".
+func effectiveHostWithPort(ep *transport.Endpoint) string {
+	if gitssh.DefaultSSHConfig != nil {
+		if mapped := gitssh.DefaultSSHConfig.Get(ep.Host, "Hostname"); mapped != "" {
+			port := ep.Port
+			if configPort := gitssh.DefaultSSHConfig.Get(ep.Host, "Port"); configPort != "" {
+				if p, err := strconv.Atoi(configPort); err == nil {
+					port = p
+				}
+			}
+			return net.JoinHostPort(mapped, strconv.Itoa(port))
+		}
+	}
+
 	port := ep.Port
 	if port <= 0 {
 		port = 22
