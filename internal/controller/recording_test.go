@@ -40,6 +40,7 @@ const (
 	recTestControllerNS = "controller-ns"
 	recTestSecret       = "recording-sink"
 	recTestUID          = "0b6f0c2e-7d1a-4c3b-9e7a-2a4f1f0d9c11"
+	recTestGateway      = "gateway"
 )
 
 func recordingTestScheme(t *testing.T) *runtime.Scheme {
@@ -70,25 +71,25 @@ func recordingSinkSecret() *corev1.Secret {
 }
 
 // reconcileRecordedRun drives a run through sandbox creation with a
-// configured S3 sink and returns the reconciler, client, and run.
-func reconcileRecordedRun(t *testing.T, mutate func(*konveyoriov1alpha1.AgentRun)) (*AgentRunReconciler, client.Client, *konveyoriov1alpha1.AgentRun) {
+// configured S3 sink and returns the client and the run.
+func reconcileRecordedRun(t *testing.T, mutate func(*konveyoriov1alpha1.AgentRun)) (client.Client, *konveyoriov1alpha1.AgentRun) {
 	t.Helper()
 	ctx := context.Background()
 	scheme := recordingTestScheme(t)
 	agent := &konveyoriov1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testNamespace},
-		Spec:       konveyoriov1alpha1.AgentSpec{Image: "agent:latest", Gateways: []konveyoriov1alpha1.AgentGatewayRef{{Ref: "gateway"}}},
+		Spec:       konveyoriov1alpha1.AgentSpec{Image: "agent:latest", Gateways: []konveyoriov1alpha1.AgentGatewayRef{{Ref: recTestGateway}}},
 		Status:     konveyoriov1alpha1.AgentStatus{Conditions: []metav1.Condition{{Type: ConditionTypeReady, Status: metav1.ConditionTrue}}},
 	}
 	gateway := &konveyoriov1alpha1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Name: "gateway", Namespace: testNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: recTestGateway, Namespace: testNamespace},
 		Status:     konveyoriov1alpha1.GatewayStatus{Conditions: []metav1.Condition{{Type: ConditionTypeReady, Status: metav1.ConditionTrue}}},
 	}
 	run := &konveyoriov1alpha1.AgentRun{
 		ObjectMeta: metav1.ObjectMeta{Name: "rec-run", Namespace: testNamespace, UID: types.UID(recTestUID)},
 		Spec: konveyoriov1alpha1.AgentRunSpec{
 			AgentRef: agent.Name,
-			Gateway:  "gateway",
+			Gateway:  recTestGateway,
 			// A user copy of a managed variable must never reach the pod.
 			Env: []corev1.EnvVar{
 				{Name: recording.EnvRunName, Value: "someone-elses-run"},
@@ -110,7 +111,7 @@ func reconcileRecordedRun(t *testing.T, mutate func(*konveyoriov1alpha1.AgentRun
 	if err := c.Get(ctx, client.ObjectKeyFromObject(run), run); err != nil {
 		t.Fatal(err)
 	}
-	return r, c, run
+	return c, run
 }
 
 func envMap(env []corev1.EnvVar) map[string]corev1.EnvVar {
@@ -125,7 +126,7 @@ func envMap(env []corev1.EnvVar) map[string]corev1.EnvVar {
 }
 
 func TestRecordedRunProjectsSinkAndStatus(t *testing.T) {
-	_, c, run := reconcileRecordedRun(t, nil)
+	c, run := reconcileRecordedRun(t, nil)
 
 	rec := run.Status.Recording
 	if rec == nil || rec.State != konveyoriov1alpha1.RecordingStateRecording {
@@ -210,7 +211,7 @@ func TestRecordingGate(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, c, run := reconcileRecordedRun(t, tc.mutate)
+			c, run := reconcileRecordedRun(t, tc.mutate)
 			rec := run.Status.Recording
 			if rec == nil || rec.State != konveyoriov1alpha1.RecordingStateSkipped || rec.SkipReason != tc.want {
 				t.Fatalf("status.recording = %+v; want skipped/%s", rec, tc.want)

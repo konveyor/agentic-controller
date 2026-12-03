@@ -327,7 +327,7 @@ func (s *Server) transcript(w http.ResponseWriter, r *http.Request) {
 
 // copySaved writes a stream from offset (in its unit) and, when following,
 // keeps polling the sink until the recording is done or the client goes.
-func (s *Server) copySaved(w http.ResponseWriter, r *http.Request, t *target, stream string, offset int64, follow bool) int64 {
+func (s *Server) copySaved(w http.ResponseWriter, r *http.Request, t *target, stream string, offset int64, follow bool) {
 	ctx := r.Context()
 	flusher, _ := w.(http.Flusher)
 	unit := recording.StreamUnit(stream)
@@ -340,7 +340,7 @@ func (s *Server) copySaved(w http.ResponseWriter, r *http.Request, t *target, st
 		offset += n
 		if err != nil && !errors.Is(err, recording.ErrNotFound) {
 			s.Log.V(1).Info("recording read", "run", t.ref.String(), "stream", stream, "error", err.Error())
-			return offset
+			return
 		}
 		if flusher != nil {
 			flusher.Flush()
@@ -349,14 +349,13 @@ func (s *Server) copySaved(w http.ResponseWriter, r *http.Request, t *target, st
 			if follow {
 				// One last read: the final flush may have landed between
 				// the copy and the done check.
-				n, _ := s.copyOnce(ctx, w, t, stream, offset, unit)
-				offset += n
+				_, _ = s.copyOnce(ctx, w, t, stream, offset, unit)
 			}
-			return offset
+			return
 		}
 		select {
 		case <-ctx.Done():
-			return offset
+			return
 		case <-time.After(poll):
 		}
 	}
@@ -575,13 +574,7 @@ func skipTo(br *bufio.Reader, offset, line int64, byLine bool) (int64, error) {
 // skipToCount is skipTo that also reports the byte offset reached.
 func skipToCount(br *bufio.Reader, offset, line int64, byLine bool, at *int64) (int64, error) {
 	var lines, bytesRead int64
-	for {
-		if byLine && lines >= line {
-			break
-		}
-		if !byLine && bytesRead >= offset {
-			break
-		}
+	for (byLine && lines < line) || (!byLine && bytesRead < offset) {
 		b, err := br.ReadByte()
 		if err == io.EOF {
 			break

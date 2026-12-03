@@ -40,11 +40,12 @@ import (
 )
 
 const (
-	ns  = "tenant"
-	uid = "0b6f0c2e-7d1a-4c3b-9e7a-2a4f1f0d9c11"
+	ns      = "tenant"
+	runName = "run"
+	uid     = "0b6f0c2e-7d1a-4c3b-9e7a-2a4f1f0d9c11"
 )
 
-var ref = recording.RunRef{Namespace: ns, Name: "run", UID: uid}
+var ref = recording.RunRef{Namespace: ns, Name: runName, UID: uid}
 
 type staticSinks struct{ s recording.ReadWriteSink }
 
@@ -137,14 +138,14 @@ func TestSavedTranscriptAndLogsAfterTheRunIsGone(t *testing.T) {
 // While the pod exists, logs come from the live container log.
 func TestLiveLogsWhileThePodExists(t *testing.T) {
 	run := &konveyoriov1alpha1.AgentRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: ns, UID: types.UID(uid)},
+		ObjectMeta: metav1.ObjectMeta{Name: runName, Namespace: ns, UID: types.UID(uid)},
 		Status: konveyoriov1alpha1.AgentRunStatus{
-			Phase: konveyoriov1alpha1.AgentRunPhaseRunning, SandboxName: "run",
+			Phase: konveyoriov1alpha1.AgentRunPhaseRunning, SandboxName: runName,
 			Recording: &konveyoriov1alpha1.RecordingStatus{State: konveyoriov1alpha1.RecordingStateRecording},
 		},
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Name: runName, Namespace: ns},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
 			{Name: "agent", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
 		}},
@@ -164,7 +165,7 @@ func TestLiveLogsWhileThePodExists(t *testing.T) {
 // A skipped run says so, with its reason, and serves nothing.
 func TestSkippedRun(t *testing.T) {
 	run := &konveyoriov1alpha1.AgentRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: ns, UID: types.UID(uid)},
+		ObjectMeta: metav1.ObjectMeta{Name: runName, Namespace: ns, UID: types.UID(uid)},
 		Status: konveyoriov1alpha1.AgentRunStatus{Recording: &konveyoriov1alpha1.RecordingStatus{
 			State: konveyoriov1alpha1.RecordingStateSkipped, SkipReason: konveyoriov1alpha1.RecordingSkipApproveMode,
 		}},
@@ -180,7 +181,7 @@ func TestSkippedRun(t *testing.T) {
 // recording is done.
 func TestTranscriptFollow(t *testing.T) {
 	run := &konveyoriov1alpha1.AgentRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: ns, UID: types.UID(uid)},
+		ObjectMeta: metav1.ObjectMeta{Name: runName, Namespace: ns, UID: types.UID(uid)},
 		Status: konveyoriov1alpha1.AgentRunStatus{
 			Phase:     konveyoriov1alpha1.AgentRunPhaseRunning,
 			Recording: &konveyoriov1alpha1.RecordingStatus{State: konveyoriov1alpha1.RecordingStateRecording},

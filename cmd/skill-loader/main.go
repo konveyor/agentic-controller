@@ -129,7 +129,7 @@ func init() {
 // logf writes progress to stderr, which is what `kubectl logs` shows for a
 // container that only exists to succeed or fail loudly.
 func logf(format string, args ...any) {
-	fmt.Fprintf(skills.LogOutput, format+"\n", args...)
+	_, _ = fmt.Fprintf(skills.LogOutput, format+"\n", args...)
 }
 
 // teeLogToRelay copies the loader's output to the file named by

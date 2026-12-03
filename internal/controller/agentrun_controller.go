@@ -280,21 +280,7 @@ func (r *AgentRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// A terminal run has no execution work left; the only remaining action is
 	// TTL-based garbage collection (delete once the run's lifetime elapses).
 	if isTerminalPhase(run.Status.Phase) {
-		// The recording backstop first (ADR 0024 §2): salvage reads the
-		// pod log, which TTL deletion would take with it.
-		if changed, res := r.runBackstop(ctx, &run); changed {
-			if _, err := r.patchRunStatus(ctx, &run, original); err != nil {
-				return ctrl.Result{}, err
-			}
-			original = run.DeepCopy()
-		} else if res.RequeueAfter > 0 {
-			ttlRes, err := r.reconcileTTL(ctx, &run, original)
-			if err == nil && (ttlRes.RequeueAfter == 0 || res.RequeueAfter < ttlRes.RequeueAfter) {
-				ttlRes.RequeueAfter = res.RequeueAfter
-			}
-			return ttlRes, err
-		}
-		return r.reconcileTTL(ctx, &run, original)
+		return r.reconcileTerminal(ctx, &run, original)
 	}
 
 	// Shed the legacy Ready condition on any live run created before it was
@@ -962,7 +948,7 @@ func (r *AgentRunReconciler) createSandbox(
 						// (#51). The tradeoff is that transient failures (image
 						// pull blips, node eviction) are not retried. Bounded
 						// retry (backoffLimit-style) can be added later if needed.
-						RestartPolicy: corev1.RestartPolicyNever,
+						RestartPolicy:  corev1.RestartPolicyNever,
 						InitContainers: []corev1.Container{loader},
 						Containers: []corev1.Container{
 							{
@@ -2040,6 +2026,29 @@ func (r *AgentRunReconciler) patchRunStatus(
 func isTerminalPhase(phase konveyoriov1alpha1.AgentRunPhase) bool {
 	return phase == konveyoriov1alpha1.AgentRunPhaseSucceeded ||
 		phase == konveyoriov1alpha1.AgentRunPhaseFailed
+}
+
+// reconcileTerminal handles a finished run: the recording backstop first
+// (ADR 0024 §2) — salvage reads the pod log, which TTL deletion would take
+// with it — then TTL-based garbage collection.
+func (r *AgentRunReconciler) reconcileTerminal(
+	ctx context.Context,
+	run *konveyoriov1alpha1.AgentRun,
+	original *konveyoriov1alpha1.AgentRun,
+) (ctrl.Result, error) {
+	changed, backstop := r.runBackstop(ctx, run)
+	if changed {
+		if _, err := r.patchRunStatus(ctx, run, original); err != nil {
+			return ctrl.Result{}, err
+		}
+		original = run.DeepCopy()
+	}
+	res, err := r.reconcileTTL(ctx, run, original)
+	if err == nil && backstop.RequeueAfter > 0 &&
+		(res.RequeueAfter == 0 || backstop.RequeueAfter < res.RequeueAfter) {
+		res.RequeueAfter = backstop.RequeueAfter
+	}
+	return res, err
 }
 
 // effectiveTTL resolves a terminal AgentRun's lifetime: the run's own

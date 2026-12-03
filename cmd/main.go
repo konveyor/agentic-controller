@@ -455,7 +455,8 @@ func secretRef(v string) (types.NamespacedName, error) {
 	if ns == "" {
 		b, err := os.ReadFile(serviceAccountNamespaceFile)
 		if err != nil {
-			return types.NamespacedName{}, fmt.Errorf("cannot determine the controller's namespace; use <namespace>/<name>: %w", err)
+			return types.NamespacedName{}, fmt.Errorf(
+				"cannot determine the controller's namespace; use <namespace>/<name>: %w", err)
 		}
 		ns = strings.TrimSpace(string(b))
 	}

@@ -20,7 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -305,12 +305,7 @@ func recordingRelayVolume() (corev1.Volume, corev1.VolumeMount, corev1.VolumeMou
 // isManagedRecordingEnv reports whether name is a controller-managed
 // recording variable, which a user copy may never override.
 func isManagedRecordingEnv(name string) bool {
-	for _, n := range recording.ManagedEnv {
-		if n == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(recording.ManagedEnv, name)
 }
 
 // settleRecording is the backstop (ADR 0024 §2, §8), applied in one place
@@ -395,7 +390,7 @@ func apiGaps(gaps []recording.Gap) []konveyoriov1alpha1.RecordingGap {
 	if len(gaps) == 0 {
 		return nil
 	}
-	sort.SliceStable(gaps, func(i, j int) bool { return gaps[i].From.Before(gaps[j].From) })
+	slices.SortStableFunc(gaps, func(a, b recording.Gap) int { return a.From.Compare(b.From) })
 	out := make([]konveyoriov1alpha1.RecordingGap, 0, len(gaps))
 	for _, g := range gaps {
 		out = append(out, konveyoriov1alpha1.RecordingGap{

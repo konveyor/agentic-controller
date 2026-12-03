@@ -49,7 +49,9 @@ func TestReaperDeletesOnlyExpiredInactiveRecordings(t *testing.T) {
 		_, _ = w.Append(ctx, 0, []byte("x\n"))
 		return ref
 	}
-	uid := func(n byte) string { return "00000000-0000-0000-0000-0000000000" + string([]byte{'0' + n/10, '0' + n%10}) }
+	uid := func(n byte) string {
+		return "00000000-0000-0000-0000-0000000000" + string([]byte{'0' + n/10, '0' + n%10})
+	}
 
 	expiredDone := mk("expired-done", uid(1), recording.StateComplete, old)
 	freshDone := mk("fresh-done", uid(2), recording.StateComplete, recent)

@@ -16,5 +16,5 @@ var LogOutput io.Writer = os.Stderr
 // the controller's logr: nothing here reconciles, and a structured logger
 // would bury a one-line explanation of which skill was wrong.
 func logf(format string, args ...any) {
-	fmt.Fprintf(LogOutput, format+"\n", args...)
+	_, _ = fmt.Fprintf(LogOutput, format+"\n", args...)
 }
