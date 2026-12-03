@@ -120,14 +120,16 @@ func main() {
 			"InvalidImageName, CreateContainerConfigError) fail runs immediately "+
 			"regardless. A run's own spec.startupDeadlineSeconds overrides this.")
 	flag.StringVar(&recordingSink, "recording-sink", "",
-		"Where AgentRun transcripts and logs are recorded (ADR 0024): \"s3\" for an "+
-			"S3-compatible store, or empty to record nothing. \"hub\" is reserved for "+
-			"the Konveyor Hub bucket, which needs Hub-side APIs that do not exist yet.")
+		"Where AgentRun transcripts and logs are recorded (ADR 0024): \"hub\" for "+
+			"Konveyor Hub's file store, \"s3\" for an S3-compatible store, or empty to "+
+			"record nothing.")
 	flag.StringVar(&recordingSinkSecret, "recording-sink-secret", "",
 		"Secret holding the sink's endpoint and credentials, as <name> in the "+
-			"controller's namespace or <namespace>/<name>. Keys: endpoint, bucket, "+
-			"region, prefix, insecure, accessKeyID, secretAccessKey, and optionally "+
-			"writerAccessKeyID/writerSecretAccessKey, a narrower credential handed to runs.")
+			"controller's namespace or <namespace>/<name>. hub: endpoint (Hub's URL), "+
+			"token (needs the files scope), and optionally writerToken for runs Hub did "+
+			"not create. s3: endpoint, bucket, region, prefix, insecure, accessKeyID, "+
+			"secretAccessKey, and optionally writerAccessKeyID/writerSecretAccessKey, a "+
+			"narrower credential handed to runs.")
 	flag.DurationVar(&recordingTTL, "recording-ttl", controller.DefaultRecordingTTL,
 		"Default retention of a done recording, independent of the AgentRun's own "+
 			"lifetime. A run's spec.recording.ttlSeconds overrides it.")
@@ -310,13 +312,13 @@ func main() {
 	var podLogs controller.PodLogs
 	switch recording.SinkType(recordingSink) {
 	case recording.SinkNone:
-	case recording.SinkS3:
+	case recording.SinkS3, recording.SinkHub:
 		ref, err := secretRef(recordingSinkSecret)
 		if err != nil {
 			setupLog.Error(err, "Invalid --recording-sink-secret")
 			os.Exit(1)
 		}
-		sinks = controller.NewSinkProvider(recording.SinkS3, ref, mgr.GetAPIReader())
+		sinks = controller.NewSinkProvider(recording.SinkType(recordingSink), ref, mgr.GetAPIReader())
 		clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
 		if err != nil {
 			setupLog.Error(err, "Failed to build the clientset for pod logs")
@@ -324,10 +326,6 @@ func main() {
 		}
 		podLogs = controller.ClientsetPodLogs{Clientset: clientset}
 		setupLog.Info("Recording AgentRuns", "sink", recordingSink, "secret", ref.String(), "ttl", recordingTTL.String())
-	case recording.SinkHub:
-		setupLog.Error(nil, "--recording-sink=hub is not available yet: the Hub sink needs Hub-side "+
-			"append, read and storage-scoped delete APIs (ADR 0024 §5, §8). Use s3, or leave it empty.")
-		os.Exit(1)
 	default:
 		setupLog.Error(nil, "Unknown --recording-sink", "value", recordingSink)
 		os.Exit(1)

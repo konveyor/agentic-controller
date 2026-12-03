@@ -36,6 +36,7 @@ import (
 
 	konveyoriov1alpha1 "github.com/konveyor/agentic-controller/api/v1alpha1"
 	"github.com/konveyor/agentic-controller/recording"
+	recordinghub "github.com/konveyor/agentic-controller/recording/hub"
 	recordings3 "github.com/konveyor/agentic-controller/recording/s3"
 )
 
@@ -140,30 +141,94 @@ func (p *SinkProvider) Sink(ctx context.Context) (recording.ReadWriteSink, error
 		p.readAt = time.Now()
 		return p.cached, nil
 	}
+	s, err := p.build(data)
+	if err != nil {
+		if p.cached != nil {
+			return p.cached, nil // an invalid rotation keeps the last good sink
+		}
+		return nil, err
+	}
+	p.cached, p.cachedRV, p.readAt = s, rv, time.Now()
+	return s, nil
+}
+
+// build makes the controller's sink from the sink Secret.
+func (p *SinkProvider) build(data map[string][]byte) (recording.ReadWriteSink, error) {
 	switch p.Type {
 	case recording.SinkS3:
 		cfg, err := recording.S3ConfigFromSecret(data, false)
 		if err != nil {
-			if p.cached != nil {
-				return p.cached, nil // an invalid rotation keeps the last good sink
-			}
 			return nil, err
 		}
-		build := p.newSink
-		if build == nil {
-			build = func(c recording.S3Config) (recording.ReadWriteSink, error) { return recordings3.NewFromConfig(c) }
+		if p.newSink != nil {
+			return p.newSink(cfg)
 		}
-		s, err := build(cfg)
+		return recordings3.NewFromConfig(cfg)
+	case recording.SinkHub:
+		cfg, err := recording.HubConfigFromSecret(data, false)
 		if err != nil {
-			if p.cached != nil {
-				return p.cached, nil
-			}
 			return nil, err
 		}
-		p.cached, p.cachedRV, p.readAt = s, rv, time.Now()
-		return s, nil
+		return recordinghub.NewFromConfig(cfg)
 	default:
 		return nil, fmt.Errorf("recording sink %q is not supported by this controller", p.Type)
+	}
+}
+
+// runProjection is what a recorded run receives of the sink
+// configuration: the values for its own credential Secret (keyed by the
+// environment variable each becomes) and its recording's key prefix.
+type runProjection struct {
+	data   map[string][]byte
+	env    []string
+	prefix string
+}
+
+// projection reads the sink Secret for what a run is handed. Never the
+// controller's own credential when a narrower writer credential exists —
+// and on the Hub sink never at all: a run writes with its own HUB_TOKEN,
+// or the optional writer token.
+func (p *SinkProvider) projection(ctx context.Context) (runProjection, error) {
+	data, _, err := p.secretData(ctx)
+	if err != nil {
+		return runProjection{}, err
+	}
+	switch p.Type {
+	case recording.SinkS3:
+		cfg, err := recording.S3ConfigFromSecret(data, true)
+		if err != nil {
+			return runProjection{}, err
+		}
+		return runProjection{
+			data: map[string][]byte{
+				recording.EnvS3Endpoint:        []byte(cfg.Endpoint),
+				recording.EnvS3Bucket:          []byte(cfg.Bucket),
+				recording.EnvS3Region:          []byte(cfg.Region),
+				recording.EnvS3Prefix:          []byte(cfg.Prefix),
+				recording.EnvS3Insecure:        []byte(strconv.FormatBool(cfg.Insecure)),
+				recording.EnvS3AccessKeyID:     []byte(cfg.AccessKeyID),
+				recording.EnvS3SecretAccessKey: []byte(cfg.SecretAccessKey),
+			},
+			env: []string{
+				recording.EnvS3Endpoint, recording.EnvS3Bucket, recording.EnvS3Region, recording.EnvS3Prefix,
+				recording.EnvS3Insecure, recording.EnvS3AccessKeyID, recording.EnvS3SecretAccessKey,
+			},
+			prefix: cfg.Prefix,
+		}, nil
+	case recording.SinkHub:
+		cfg, err := recording.HubConfigFromSecret(data, true)
+		if err != nil {
+			return runProjection{}, err
+		}
+		return runProjection{
+			data: map[string][]byte{
+				recording.EnvHubURL:   []byte(cfg.URL),
+				recording.EnvHubToken: []byte(cfg.Token),
+			},
+			env: []string{recording.EnvHubURL, recording.EnvHubToken},
+		}, nil
+	default:
+		return runProjection{}, fmt.Errorf("recording sink %q cannot be projected into a run", p.Type)
 	}
 }
 
@@ -234,22 +299,13 @@ func (r *AgentRunReconciler) planRecording(ctx context.Context, run *konveyoriov
 	ttlSeconds := int64(ttl / time.Second)
 	plan.status.TTLSeconds = &ttlSeconds
 
-	switch r.Recording.Type {
-	case recording.SinkS3:
-	default:
-		return nil, fmt.Errorf("recording sink %q cannot be projected into a run", r.Recording.Type)
-	}
-	data, _, err := r.Recording.secretData(ctx)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := recording.S3ConfigFromSecret(data, true)
+	proj, err := r.Recording.projection(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	secretName := run.Name + recordingSecretSuffix
-	if err := r.projectRecordingSecret(ctx, run, secretName, cfg); err != nil {
+	if err := r.projectRecordingSecret(ctx, run, secretName, proj.data); err != nil {
 		return nil, fmt.Errorf("projecting recording credential: %w", err)
 	}
 
@@ -263,7 +319,7 @@ func (r *AgentRunReconciler) planRecording(ctx context.Context, run *konveyoriov
 		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: path}}}
 	}
 	plan.env = []corev1.EnvVar{
-		{Name: recording.EnvSink, Value: string(recording.SinkS3)},
+		{Name: recording.EnvSink, Value: string(r.Recording.Type)},
 		// The harness learns its own identity through the downward API
 		// (ADR 0024 §5): namespace and the run's name and UID, which the
 		// controller stamps on the pod template.
@@ -272,17 +328,13 @@ func (r *AgentRunReconciler) planRecording(ctx context.Context, run *konveyoriov
 		fieldRef(recording.EnvRunUID, fmt.Sprintf("metadata.annotations['%s']", annotationAgentRunUID)),
 		{Name: recording.EnvTTLSeconds, Value: strconv.FormatInt(ttlSeconds, 10)},
 		{Name: recording.EnvSkillLoaderLog, Value: skillLoaderLogPath},
-		fromSecret(recording.EnvS3Endpoint),
-		fromSecret(recording.EnvS3Bucket),
-		fromSecret(recording.EnvS3Region),
-		fromSecret(recording.EnvS3Prefix),
-		fromSecret(recording.EnvS3Insecure),
-		fromSecret(recording.EnvS3AccessKeyID),
-		fromSecret(recording.EnvS3SecretAccessKey),
+	}
+	for _, key := range proj.env {
+		plan.env = append(plan.env, fromSecret(key))
 	}
 	plan.status.Location = &konveyoriov1alpha1.RecordingLocation{
 		Sink:   string(r.Recording.Type),
-		Prefix: cfg.Prefix + runRef(run).Dir(),
+		Prefix: proj.prefix + runRef(run).Dir(),
 	}
 	plan.recorded = true
 	return plan, nil
@@ -296,7 +348,7 @@ func (r *AgentRunReconciler) planRecording(ctx context.Context, run *konveyoriov
 // name still owns pending garbage collection — is never adopted or
 // overwritten.
 func (r *AgentRunReconciler) projectRecordingSecret(
-	ctx context.Context, run *konveyoriov1alpha1.AgentRun, name string, cfg recording.S3Config,
+	ctx context.Context, run *konveyoriov1alpha1.AgentRun, name string, data map[string][]byte,
 ) error {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -305,15 +357,7 @@ func (r *AgentRunReconciler) projectRecordingSecret(
 			Labels:    map[string]string{labelManagedBy: managedByLabel, labelAgentRun: run.Name},
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			recording.EnvS3Endpoint:        []byte(cfg.Endpoint),
-			recording.EnvS3Bucket:          []byte(cfg.Bucket),
-			recording.EnvS3Region:          []byte(cfg.Region),
-			recording.EnvS3Prefix:          []byte(cfg.Prefix),
-			recording.EnvS3Insecure:        []byte(strconv.FormatBool(cfg.Insecure)),
-			recording.EnvS3AccessKeyID:     []byte(cfg.AccessKeyID),
-			recording.EnvS3SecretAccessKey: []byte(cfg.SecretAccessKey),
-		},
+		Data: data,
 	}
 	if err := ctrl.SetControllerReference(run, secret, r.Scheme); err != nil {
 		return err

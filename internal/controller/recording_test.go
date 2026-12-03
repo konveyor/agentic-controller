@@ -316,3 +316,56 @@ func TestStaticSinkProvider(t *testing.T) {
 		t.Fatal("nil provider reports configured")
 	}
 }
+
+// On the Hub sink a run is handed Hub's URL and, at most, the optional
+// writer token: never the controller's own token.
+func TestHubSinkProjection(t *testing.T) {
+	ctx := context.Background()
+	scheme := recordingTestScheme(t)
+	sinkSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: recTestSecret, Namespace: recTestControllerNS},
+		Data: map[string][]byte{
+			recording.SecretKeyEndpoint:    []byte("http://tackle-hub:8080/"),
+			recording.SecretKeyToken:       []byte("controller-token"),
+			recording.SecretKeyWriterToken: []byte("writer-token"),
+		},
+	}
+	run := &konveyoriov1alpha1.AgentRun{ObjectMeta: metav1.ObjectMeta{Name: "hub-run", Namespace: testNamespace, UID: types.UID(recTestUID)}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, sinkSecret).Build()
+	provider := NewSinkProvider(recording.SinkHub, client.ObjectKeyFromObject(sinkSecret), c)
+	r := &AgentRunReconciler{Client: c, Scheme: scheme, Recording: provider}
+
+	plan, err := r.planRecording(ctx, run)
+	if err != nil || !plan.recorded {
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	env := map[string]corev1.EnvVar{}
+	for _, e := range plan.env {
+		env[e.Name] = e
+	}
+	if env[recording.EnvSink].Value != string(recording.SinkHub) {
+		t.Fatalf("sink env = %+v", env[recording.EnvSink])
+	}
+	if _, ok := env[recording.EnvS3AccessKeyID]; ok {
+		t.Fatal("S3 variables projected for the hub sink")
+	}
+	var projected corev1.Secret
+	if err := c.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: "hub-run" + recordingSecretSuffix}, &projected); err != nil {
+		t.Fatal(err)
+	}
+	if string(projected.Data[recording.EnvHubURL]) != "http://tackle-hub:8080" ||
+		string(projected.Data[recording.EnvHubToken]) != "writer-token" {
+		t.Fatalf("projected = %v", projected.Data)
+	}
+	for _, v := range projected.Data {
+		if string(v) == "controller-token" {
+			t.Fatal("the controller's own Hub token was handed to a run")
+		}
+	}
+	if plan.status.Location == nil || plan.status.Location.Sink != "hub" || plan.status.Location.Prefix != runRef(run).Dir() {
+		t.Fatalf("location = %+v", plan.status.Location)
+	}
+	if s, err := provider.Sink(ctx); err != nil || s == nil {
+		t.Fatalf("controller sink = %v, %v", s, err)
+	}
+}
