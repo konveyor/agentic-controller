@@ -52,3 +52,16 @@ func TestRedactorFrameStaysValidJSON(t *testing.T) {
 		t.Fatalf("clean frame changed: %s", got)
 	}
 }
+
+// A multi-line JSON credential must not register its "{" and "}" lines:
+// that would mask every brace in every frame.
+func TestMultiLineSecretSkipsShortLines(t *testing.T) {
+	r := New("{\n  \"private_key\": \"abcdefghijklmnop\"\n}")
+	frame := []byte(`{"jsonrpc":"2.0","method":"session/update","params":{}}`)
+	if got := r.Frame(frame); string(got) != string(frame) {
+		t.Fatalf("braces were redacted: %s", got)
+	}
+	if got := r.String(`x "private_key": "abcdefghijklmnop" y`); got != "x "+Marker+" y" {
+		t.Fatalf("secret line not redacted: %s", got)
+	}
+}

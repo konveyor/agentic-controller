@@ -57,8 +57,19 @@ func (r *Redactor) Add(secrets ...string) {
 		if s == "" {
 			continue
 		}
-		for _, line := range strings.Split(s, "\n") {
-			add(strings.TrimSuffix(line, "\r"))
+		if !strings.Contains(s, "\n") {
+			add(s)
+		} else {
+			for _, line := range strings.Split(s, "\n") {
+				// A line of a multi-line secret is masked only when it
+				// could be a secret on its own: "{", "}" or a short PEM
+				// tail from a JSON or PEM credential would otherwise mask
+				// every brace in every frame and wreck the transcript.
+				line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+				if len(line) >= MinSecretLen {
+					add(line)
+				}
+			}
 		}
 		if esc := jsonEscaped(s); esc != s {
 			add(esc)

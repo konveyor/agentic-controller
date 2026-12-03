@@ -807,9 +807,14 @@ func (r *AgentRunReconciler) createSandbox(
 	// credential, and always emit the managed recording environment —
 	// last, and with any user copy already dropped by buildEnvVars — so a
 	// run can never point its writes somewhere else.
+	// Recording must never fail a run: a sink Secret that is missing,
+	// invalid or unreadable costs this run its recording, reported as
+	// incomplete, and nothing else.
 	recPlan, err := r.planRecording(ctx, run)
 	if err != nil {
-		return "", fmt.Errorf("planning recording: %w", err)
+		log.FromContext(ctx).Error(err, "Recording could not be set up; the run continues unrecorded",
+			"agentRun", run.Name)
+		recPlan = unrecordedPlan(konveyoriov1alpha1.RecordingStateIncomplete, "")
 	}
 	env = append(env, recPlan.env...)
 

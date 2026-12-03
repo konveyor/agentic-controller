@@ -26,6 +26,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -143,6 +144,9 @@ func (p *SinkProvider) Sink(ctx context.Context) (recording.ReadWriteSink, error
 	case recording.SinkS3:
 		cfg, err := recording.S3ConfigFromSecret(data, false)
 		if err != nil {
+			if p.cached != nil {
+				return p.cached, nil // an invalid rotation keeps the last good sink
+			}
 			return nil, err
 		}
 		build := p.newSink
@@ -151,6 +155,9 @@ func (p *SinkProvider) Sink(ctx context.Context) (recording.ReadWriteSink, error
 		}
 		s, err := build(cfg)
 		if err != nil {
+			if p.cached != nil {
+				return p.cached, nil
+			}
 			return nil, err
 		}
 		p.cached, p.cachedRV, p.readAt = s, rv, time.Now()
@@ -204,14 +211,21 @@ type recordingPlan struct {
 	recorded bool
 }
 
+// unrecordedPlan is a plan that gives the run no recorder: the managed
+// environment names an empty sink, so neither spec.env nor envFrom can
+// switch one on.
+func unrecordedPlan(state konveyoriov1alpha1.RecordingState, reason konveyoriov1alpha1.RecordingSkipReason) *recordingPlan {
+	return &recordingPlan{
+		status: &konveyoriov1alpha1.RecordingStatus{State: state, SkipReason: reason},
+		env:    []corev1.EnvVar{{Name: recording.EnvSink, Value: ""}},
+	}
+}
+
 // planRecording decides the run's recording and, for a recorded run,
 // projects the harness's sink credential into the run's namespace.
 func (r *AgentRunReconciler) planRecording(ctx context.Context, run *konveyoriov1alpha1.AgentRun) (*recordingPlan, error) {
 	state, reason := recordingDecision(run, r.Recording)
-	plan := &recordingPlan{
-		status: &konveyoriov1alpha1.RecordingStatus{State: state, SkipReason: reason},
-		env:    []corev1.EnvVar{{Name: recording.EnvSink, Value: ""}},
-	}
+	plan := unrecordedPlan(state, reason)
 	if state != konveyoriov1alpha1.RecordingStateRecording {
 		return plan, nil
 	}
@@ -235,21 +249,7 @@ func (r *AgentRunReconciler) planRecording(ctx context.Context, run *konveyoriov
 	}
 
 	secretName := run.Name + recordingSecretSuffix
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: run.Namespace}}
-	if _, err := ctrl.CreateOrUpdate(ctx, r.Client, secret, func() error {
-		secret.Labels = map[string]string{labelManagedBy: managedByLabel, labelAgentRun: run.Name}
-		secret.Type = corev1.SecretTypeOpaque
-		secret.Data = map[string][]byte{
-			recording.EnvS3Endpoint:        []byte(cfg.Endpoint),
-			recording.EnvS3Bucket:          []byte(cfg.Bucket),
-			recording.EnvS3Region:          []byte(cfg.Region),
-			recording.EnvS3Prefix:          []byte(cfg.Prefix),
-			recording.EnvS3Insecure:        []byte(strconv.FormatBool(cfg.Insecure)),
-			recording.EnvS3AccessKeyID:     []byte(cfg.AccessKeyID),
-			recording.EnvS3SecretAccessKey: []byte(cfg.SecretAccessKey),
-		}
-		return ctrl.SetControllerReference(run, secret, r.Scheme)
-	}); err != nil {
+	if err := r.projectRecordingSecret(ctx, run, secretName, cfg); err != nil {
 		return nil, fmt.Errorf("projecting recording credential: %w", err)
 	}
 
@@ -286,6 +286,57 @@ func (r *AgentRunReconciler) planRecording(ctx context.Context, run *konveyoriov
 	}
 	plan.recorded = true
 	return plan, nil
+}
+
+// projectRecordingSecret creates the run's copy of the harness's sink
+// credential. Create-only, like the ACP key Secret: the controller has no
+// update verb on Secrets, and a copy this run already made (an earlier
+// attempt at createSandbox) is kept as is. A same-named Secret the run
+// does not control — a user's, or one a deleted predecessor with the same
+// name still owns pending garbage collection — is never adopted or
+// overwritten.
+func (r *AgentRunReconciler) projectRecordingSecret(
+	ctx context.Context, run *konveyoriov1alpha1.AgentRun, name string, cfg recording.S3Config,
+) error {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: run.Namespace,
+			Labels:    map[string]string{labelManagedBy: managedByLabel, labelAgentRun: run.Name},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			recording.EnvS3Endpoint:        []byte(cfg.Endpoint),
+			recording.EnvS3Bucket:          []byte(cfg.Bucket),
+			recording.EnvS3Region:          []byte(cfg.Region),
+			recording.EnvS3Prefix:          []byte(cfg.Prefix),
+			recording.EnvS3Insecure:        []byte(strconv.FormatBool(cfg.Insecure)),
+			recording.EnvS3AccessKeyID:     []byte(cfg.AccessKeyID),
+			recording.EnvS3SecretAccessKey: []byte(cfg.SecretAccessKey),
+		},
+	}
+	if err := ctrl.SetControllerReference(run, secret, r.Scheme); err != nil {
+		return err
+	}
+	err := r.Create(ctx, secret)
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	var reader client.Reader = r.Client
+	if r.apiReader != nil {
+		reader = r.apiReader
+	}
+	var existing corev1.Secret
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(secret), &existing); err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(&existing, run) {
+		return fmt.Errorf("secret %s/%s exists and is not owned by this run", run.Namespace, name)
+	}
+	return nil
 }
 
 // recordingRelayVolume is the emptyDir that carries the skill-loader's log

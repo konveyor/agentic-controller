@@ -132,6 +132,9 @@ type Recorder struct {
 	metaDurable   bool
 	metaDirty     bool
 	finalized     bool
+	// sealed is set once Finalize has written the terminal meta.json;
+	// no flush runs after it.
+	sealed bool
 
 	// Sequence tracking for the run connection, under mu.
 	src          seqSource
@@ -343,7 +346,9 @@ func (r *Recorder) RelayFile(streamName, path string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxRelayBytes))
+	// Bounded by the stream's buffer too: a larger append would be dropped
+	// whole as a queueFull gap rather than recorded up to the bound.
+	data, err := io.ReadAll(io.LimitReader(f, int64(min(maxRelayBytes, r.cfg.MaxBufferBytes))))
 	if err != nil {
 		return err
 	}
@@ -415,7 +420,19 @@ func (r *Recorder) metaLocked(state recording.State) recording.Meta {
 func (r *Recorder) flush(parent context.Context) {
 	r.flushMu.Lock()
 	defer r.flushMu.Unlock()
+	r.mu.Lock()
+	sealed := r.sealed
+	r.mu.Unlock()
+	if sealed {
+		// Finalize has written the terminal meta.json; a late flusher pass
+		// must not overwrite it with a recording-state one.
+		return
+	}
+	r.flushLocked(parent)
+}
 
+// flushLocked is flush with flushMu already held.
+func (r *Recorder) flushLocked(parent context.Context) {
 	r.mu.Lock()
 	durable := r.metaDurable
 	initial := r.metaLocked(recording.StateRecording)
@@ -582,10 +599,22 @@ func (r *Recorder) finalize(ctx context.Context) recording.Report {
 		}
 	}
 
+	// The connection's terminal sequence is read before taking mu: the
+	// connection logs (and so reaches the recorder's log writer, which
+	// takes mu) while holding its own lock, so holding mu across Seq
+	// would invert the lock order and can deadlock the harness's exit.
+	r.mu.Lock()
+	src := r.src
+	r.mu.Unlock()
+	var terminal int64
+	if src != nil {
+		terminal = src.Seq()
+	}
+
 	r.mu.Lock()
 	now := r.cfg.Now()
-	if r.src != nil {
-		if terminal := r.src.Seq(); terminal > r.lastSeq {
+	if src != nil {
+		if terminal > r.lastSeq {
 			// The connection read frames after the last one we recorded:
 			// a dropped final suffix, invisible to every other check.
 			r.gapLocked(recording.Gap{From: r.lastSeqTime, To: now, Reason: recording.GapFinalSuffix})
@@ -617,11 +646,16 @@ func (r *Recorder) finalize(ctx context.Context) recording.Report {
 	case <-r.flusherDone:
 	case <-ctx.Done():
 	}
+	// The flusher may still be mid-pass if ctx expired first. Hold flushMu
+	// across the final flushes and the drop below so no flusher pass can
+	// interleave with them.
+	r.flushMu.Lock()
+	defer r.flushMu.Unlock()
 
 	// Two attempts: one may have been cut short by the flusher's last
 	// failure count.
-	r.flush(ctx)
-	r.flush(ctx)
+	r.flushLocked(ctx)
+	r.flushLocked(ctx)
 
 	r.mu.Lock()
 	for _, st := range r.streams {
@@ -641,6 +675,9 @@ func (r *Recorder) finalize(ctx context.Context) recording.Report {
 	r.mu.Unlock()
 
 	err := r.cfg.Sink.Finalize(ctx, r.cfg.Run, meta)
+	r.mu.Lock()
+	r.sealed = true
+	r.mu.Unlock()
 	switch {
 	case err == nil:
 	case errors.Is(err, recording.ErrCompaction):
