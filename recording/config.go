@@ -97,9 +97,10 @@ const (
 	SecretKeyWriterAccessKeyID     = "writerAccessKeyID"
 	SecretKeyWriterSecretAccessKey = "writerSecretAccessKey"
 
-	// SecretKeyToken is the controller's Hub token (Hub sink): it needs
-	// the files scope, to read, append to (salvage) and delete
-	// recordings. SecretKeyWriterToken is an optional token handed to runs
+	// SecretKeyToken is the controller's Hub token (Hub sink): a token for
+	// Hub's agentic.controller service account, whose role grants files
+	// get, post, patch and delete — to read, salvage into and delete
+	// recordings. An admin mints it with POST /serviceaccounts/11/tokens. SecretKeyWriterToken is an optional token handed to runs
 	// that Hub did not create and so carry no HUB_TOKEN of their own; the
 	// controller's own token is never handed to a run.
 	SecretKeyToken       = "token"

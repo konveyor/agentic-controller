@@ -126,7 +126,7 @@ func main() {
 	flag.StringVar(&recordingSinkSecret, "recording-sink-secret", "",
 		"Secret holding the sink's endpoint and credentials, as <name> in the "+
 			"controller's namespace or <namespace>/<name>. hub: endpoint (Hub's URL), "+
-			"token (needs the files scope), and optionally writerToken for runs Hub did "+
+			"token (for Hub's agentic.controller service account), and optionally writerToken for runs Hub did "+
 			"not create. s3: endpoint, bucket, region, prefix, insecure, accessKeyID, "+
 			"secretAccessKey, and optionally writerAccessKeyID/writerSecretAccessKey, a "+
 			"narrower credential handed to runs.")
