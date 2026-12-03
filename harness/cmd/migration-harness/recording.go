@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/konveyor/agentic-controller/recording"
+	recordinghub "github.com/konveyor/agentic-controller/recording/hub"
 	recordings3 "github.com/konveyor/agentic-controller/recording/s3"
 )
 
@@ -19,6 +20,8 @@ func newRecordingSink(cfg recording.HarnessConfig) (recording.Sink, error) {
 	switch cfg.Sink {
 	case recording.SinkS3:
 		return recordings3.NewFromConfig(cfg.S3)
+	case recording.SinkHub:
+		return recordinghub.NewFromConfig(cfg.Hub)
 	default:
 		return nil, fmt.Errorf("sink %q is not supported by this harness", cfg.Sink)
 	}

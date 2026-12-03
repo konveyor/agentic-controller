@@ -149,7 +149,15 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	var rec *recorder.Recorder
 	var recReport *recording.Report
 	recRed := redaction.New()
-	defer func() {
+	// finalizeRecording runs once. The Hub token revocation below calls it
+	// first: on the Hub sink the recorder writes with that token, so its
+	// last flush and the terminal meta.json must land before revocation.
+	recFinalized := false
+	finalizeRecording := func() {
+		if recFinalized {
+			return
+		}
+		recFinalized = true
 		if rec != nil {
 			fctx, fcancel := context.WithTimeout(context.Background(), recordingFinalizeTimeout)
 			rep := rec.Finalize(fctx)
@@ -158,6 +166,9 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 			recReport = &rep
 			logging.Info("recording %s (%d gap(s))", rep.State, rep.GapCount)
 		}
+	}
+	defer func() {
+		finalizeRecording()
 		term.Recording = recReport
 	}()
 
@@ -167,7 +178,7 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// hold it (ADR 0024 §9, principle 3).
 	recCfg, recOn, recCfgErr := recording.HarnessConfigFromEnv(os.Getenv)
 	recRed.Add(red.secretsSnapshot()...)
-	recRed.Add(recCfg.S3.AccessKeyID, recCfg.S3.SecretAccessKey)
+	recRed.Add(recCfg.S3.AccessKeyID, recCfg.S3.SecretAccessKey, recCfg.Hub.Token)
 	for _, name := range recording.ManagedEnv {
 		_ = os.Unsetenv(name)
 	}
@@ -230,6 +241,7 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	if tokenID, ok := parseHubTokenID(cfg); ok {
 		intermediate := isIntermediateWorkflowStage(cfg)
 		defer func() {
+			finalizeRecording()
 			if intermediate && stageSucceeded {
 				logging.Info("intermediate workflow stage succeeded — deferring token revocation to next stage")
 				return
