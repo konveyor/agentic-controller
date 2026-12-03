@@ -83,6 +83,9 @@ agentic-controller/
     plan, execute,          shipped in the bundle image built by
     verify,                 skills/Containerfile; a SkillCard selects
     javaee-to-quarkus         one of them via subPath
+    rgctl, rgctl-migrate,   vendored from github.com/rgctl/rgctl (MIT) by
+    rgctl-review,             hack/vendor-rgctl-skill.sh — re-run it to
+    rgctl-vuln                move to a new tag, do not hand-edit
     grill-me,               contributor skills for developing ON this
     grill-with-docs,        repo — deliberately not in the bundle image
     submit-pr
