@@ -243,6 +243,20 @@ _Avoid_: treating it as part of `approve` — approval gates the agent's
 tool calls, asking is the agent's own initiative, and a run may want
 either without the other.
 
+**Recording** — The durable copy of one AgentRun's transcript (the ACP
+frames, redacted), its agent container log, and its skill-loader log. It
+is written by the harness to the install's sink (S3) under
+`agentruns/<namespace>/<name>-<uid>/` and outlives the run until its
+own TTL. A recording is never silently partial: it ends `complete`,
+`incomplete` (with its gaps listed, including any tail the controller
+salvaged from the pod log after the harness died), or `skipped` with a
+reason (the run is in `approve` mode, Ask User is on, recording was
+disabled, or no sink is configured). The controller settles it, salvages
+it and deletes it, and serves it in-cluster; the harness is the only
+writer. See ADR 0024.
+_Avoid_: "logs" for the whole recording — the transcript is not a log;
+"archive" — a recording is written live, not packed at the end.
+
 **Interrogation** — A workflow stage, run before planning, in which the
 agent puts to a human the decisions about the application that the
 code, the parameters, and the grounding cannot settle, one at a time
