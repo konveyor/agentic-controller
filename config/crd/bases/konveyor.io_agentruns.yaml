@@ -483,6 +483,30 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              recording:
+                description: |-
+                  Recording controls whether this run's transcript and logs are
+                  persisted to the controller's recording sink (ADR 0024). Runs are
+                  recorded by default whenever a sink is configured; set
+                  recording.enabled=false to opt out. Runs in approve mode or with
+                  execution.askUser are never recorded, whatever this says.
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled turns recording off for this run when false. Unset or true
+                      records the run when the controller has a sink configured and the
+                      run is not gated (approve mode, askUser).
+                    type: boolean
+                  ttlSeconds:
+                    description: |-
+                      TTLSeconds is how long the run's recording is kept after it is done,
+                      independent of the AgentRun's own lifetime: deleting the run removes
+                      its index, not its history. Unset uses the controller default
+                      (--recording-ttl, 30 days).
+                    format: int64
+                    minimum: 0
+                    type: integer
+                type: object
               startupDeadlineSeconds:
                 description: |-
                   StartupDeadlineSeconds bounds how long a run may take to reach a
@@ -627,6 +651,98 @@ spec:
                 - Succeeded
                 - Failed
                 type: string
+              recording:
+                description: |-
+                  Recording reports the state and location of the run's recorded
+                  transcript and logs (ADR 0024). Absent on runs created before
+                  recording existed.
+                properties:
+                  expiresAt:
+                    description: |-
+                      ExpiresAt is when the recording becomes eligible for deletion, set
+                      once it is done: its completion plus the TTL. The sink's meta.json
+                      carries the authoritative expiry (last durable flush plus the TTL).
+                    format: date-time
+                    type: string
+                  gapCount:
+                    description: GapCount is the total number of gaps, which may exceed
+                      len(gaps).
+                    format: int32
+                    type: integer
+                  gaps:
+                    description: |-
+                      Gaps lists intervals the recording does not cover, as the harness
+                      reported them (bounded; meta.json in the sink carries the full
+                      list) plus any the controller recorded for a harness that never
+                      finalized.
+                    items:
+                      description: RecordingGap is an interval a recording does not
+                        cover.
+                      properties:
+                        from:
+                          format: date-time
+                          type: string
+                        reason:
+                          description: |-
+                            Reason is the machine-oriented cause (dropped, queueFull,
+                            writeFailed, finalSuffix, harnessLost).
+                          type: string
+                        salvaged:
+                          description: |-
+                            Salvaged marks a gap the controller backfilled from the raw pod
+                            log. Salvaged content is not redacted.
+                          type: boolean
+                        stream:
+                          description: Stream names the affected stream when it is
+                            not the transcript.
+                          type: string
+                        to:
+                          format: date-time
+                          type: string
+                      required:
+                      - from
+                      - to
+                      type: object
+                    maxItems: 16
+                    type: array
+                  location:
+                    description: Location is where the recording lives.
+                    properties:
+                      prefix:
+                        description: Prefix is the recording's directory within the
+                          sink.
+                        type: string
+                      sink:
+                        description: Sink is the sink type (s3, hub).
+                        type: string
+                    required:
+                    - prefix
+                    - sink
+                    type: object
+                  skipReason:
+                    description: SkipReason says why a skipped run was not recorded.
+                    enum:
+                    - approveMode
+                    - askUser
+                    - disabled
+                    - noSink
+                    type: string
+                  state:
+                    description: State is the recording's state.
+                    enum:
+                    - recording
+                    - complete
+                    - incomplete
+                    - skipped
+                    type: string
+                  ttlSeconds:
+                    description: TTLSeconds is the retention the recording was made
+                      with.
+                    format: int64
+                    type: integer
+                required:
+                - state
+                type: object
               sandboxName:
                 description: SandboxName is the name of the Sandbox CR created for
                   this run.
