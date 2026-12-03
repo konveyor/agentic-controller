@@ -35,12 +35,13 @@ package s3
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,7 +117,7 @@ func (s *Sink) chunks(ctx context.Context, run recording.RunRef, stream string) 
 			out = append(out, c)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].start < out[j].start })
+	slices.SortFunc(out, func(a, b chunk) int { return cmp.Compare(a.start, b.start) })
 	var clean []chunk
 	var covered int64
 	for _, c := range out {
@@ -364,7 +365,9 @@ func (s *Sink) List(ctx context.Context) ([]recording.RunRef, error) {
 }
 
 // ReadStream implements recording.Source.
-func (s *Sink) ReadStream(ctx context.Context, run recording.RunRef, stream string, offset int64) (io.ReadCloser, error) {
+func (s *Sink) ReadStream(
+	ctx context.Context, run recording.RunRef, stream string, offset int64,
+) (io.ReadCloser, error) {
 	if !recording.ValidStream(stream) {
 		return nil, fmt.Errorf("unknown stream %q", stream)
 	}

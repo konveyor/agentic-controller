@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -115,12 +116,7 @@ func StreamUnit(stream string) Unit {
 
 // ValidStream reports whether name is one of the contract's streams.
 func ValidStream(name string) bool {
-	for _, s := range Streams {
-		if s == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(Streams, name)
 }
 
 // LogStreamForContainer maps a container name, as the read contract's
@@ -279,12 +275,7 @@ func (m *Meta) ExpiresAt() time.Time {
 
 // IsCompacted reports whether stream has a compacted object.
 func (m *Meta) IsCompacted(stream string) bool {
-	for _, s := range m.Compacted {
-		if s == stream {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.Compacted, stream)
 }
 
 // Verdict is the recording's terminal state from its gaps and failures: a

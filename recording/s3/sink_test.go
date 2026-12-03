@@ -35,7 +35,7 @@ func readAll(t *testing.T, s *Sink, stream string, offset int64) string {
 	if err != nil {
 		t.Fatalf("ReadStream(%s, %d): %v", stream, offset, err)
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	b, err := io.ReadAll(rc)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,8 @@ func newSink(t *testing.T) (*Sink, *MemoryStore) {
 	t.Helper()
 	store := NewMemoryStore()
 	s := New(store, "/recordings/")
-	if err := s.WriteMeta(context.Background(), run, recording.Meta{State: recording.StateRecording, TTLSeconds: 60}); err != nil {
+	meta := recording.Meta{State: recording.StateRecording, TTLSeconds: 60}
+	if err := s.WriteMeta(context.Background(), run, meta); err != nil {
 		t.Fatal(err)
 	}
 	return s, store

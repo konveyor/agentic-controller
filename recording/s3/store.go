@@ -22,7 +22,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -234,7 +234,7 @@ func (m *MemoryStore) List(_ context.Context, prefix string, recursive bool) ([]
 			out = append(out, entry)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out, nil
 }
 
@@ -257,7 +257,7 @@ func (m *MemoryStore) Keys() []string {
 	for k := range m.objects {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
