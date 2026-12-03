@@ -197,6 +197,16 @@ type AgentRunReconciler struct {
 	// Set from --agentrun-startup-deadline.
 	DefaultStartupDeadline *time.Duration
 
+	// RecordingSalvage enables the backstop's salvage pass: for a recorded
+	// run whose harness died without finalizing, append the pod log's
+	// unrecorded tail to the sink (ADR 0024 §2). The salvaged tail is not
+	// redacted; an install that cannot accept that disables salvage, not
+	// the redactor. Set from --recording-salvage.
+	RecordingSalvage bool
+
+	// PodLogs reads container logs for salvage. Nil disables salvage.
+	PodLogs PodLogs
+
 	// Recording is the configured run-artifact sink (ADR 0024). Nil, or a
 	// provider with no sink type, records nothing: every run's recording
 	// is skipped with reason noSink and the harness is told so.
@@ -270,6 +280,20 @@ func (r *AgentRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// A terminal run has no execution work left; the only remaining action is
 	// TTL-based garbage collection (delete once the run's lifetime elapses).
 	if isTerminalPhase(run.Status.Phase) {
+		// The recording backstop first (ADR 0024 §2): salvage reads the
+		// pod log, which TTL deletion would take with it.
+		if changed, res := r.runBackstop(ctx, &run); changed {
+			if _, err := r.patchRunStatus(ctx, &run, original); err != nil {
+				return ctrl.Result{}, err
+			}
+			original = run.DeepCopy()
+		} else if res.RequeueAfter > 0 {
+			ttlRes, err := r.reconcileTTL(ctx, &run, original)
+			if err == nil && (ttlRes.RequeueAfter == 0 || res.RequeueAfter < ttlRes.RequeueAfter) {
+				ttlRes.RequeueAfter = res.RequeueAfter
+			}
+			return ttlRes, err
+		}
 		return r.reconcileTTL(ctx, &run, original)
 	}
 
