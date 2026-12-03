@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/konveyor/agentic-controller/recording"
+
 	"github.com/konveyor/migration-harness/internal/acp"
 	"github.com/konveyor/migration-harness/internal/git"
 	"github.com/konveyor/migration-harness/internal/logging"
@@ -279,6 +281,16 @@ func promptFailureDetail(err error, red *redactor, gooseError func() string) str
 // overflow trim remains the backstop.
 const providerErrorSummaryLen = 1000
 
+// recordingVerdict is the recording report reduced to its verdict, for a
+// termination message that must shed bytes: the state and gap count
+// survive, the gap list (meta.json carries it in full) does not.
+func recordingVerdict(r *recording.Report) *recording.Report {
+	if r == nil {
+		return nil
+	}
+	return &recording.Report{State: r.State, SkipReason: r.SkipReason, GapCount: max(r.GapCount, len(r.Gaps)), LastFlush: r.LastFlush}
+}
+
 // terminationBlob is the compact JSON written to /dev/termination-log
 // (ADR 0011). Kept small: the kubelet truncates termination messages
 // at 4096 bytes.
@@ -301,6 +313,11 @@ type terminationBlob struct {
 	// the agent's account of the same work; this is the measurement, and
 	// the two disagreeing is the case the field exists for.
 	Verification *verification `json:"verification,omitempty"`
+	// Recording is the harness's account of the run's recording (ADR
+	// 0024 §8): the controller derives status.recording from it. Kept
+	// through every trim below, because its absence reads as a harness
+	// that died without finalizing.
+	Recording *recording.Report `json:"recording,omitempty"`
 }
 
 // executeErrorTerminationBlob builds the termination-log blob for an error
@@ -372,6 +389,7 @@ func writeTerminationLog(path string, term terminationBlob) {
 				LimitReached:      term.LimitReached,
 				Verification:      term.Verification.verdictOnly(),
 				MavenProxyWarning: truncateRuneSafe(term.MavenProxyWarning, 200),
+				Recording:         recordingVerdict(term.Recording),
 			}
 			data, err = json.Marshal(term)
 			if err != nil || len(data) > maxTerminationLogBytes {

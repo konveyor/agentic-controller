@@ -48,10 +48,8 @@ import (
 	"github.com/konveyor/agentic-controller/recording"
 )
 
-// ErrCompaction wraps a Finalize error that left the recording's terminal
-// meta.json durable but did not compact every stream. The chunk sequence
-// remains readable.
-var ErrCompaction = errors.New("compaction incomplete")
+// ErrCompaction is recording.ErrCompaction.
+var ErrCompaction = recording.ErrCompaction
 
 // Sink is the S3 implementation of recording.Sink and recording.Source.
 type Sink struct {

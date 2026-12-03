@@ -110,7 +110,9 @@ func StartServe(ctx context.Context, cfg ServeConfig) (*ServeProcess, error) {
 	// lines in is the order they are read back. Everything still reaches
 	// the pod log exactly as before; the capture only keeps a copy of the
 	// error lines, for ProviderError (#323).
-	output := newOutputCapture(os.Stderr)
+	// TeeWriter: goose's stdio is part of the container log, so the
+	// recorder (when one is installed) records it too (ADR 0024 §1).
+	output := newOutputCapture(logging.TeeWriter(os.Stderr))
 	cmd.Stdout = output
 	cmd.Stderr = output
 

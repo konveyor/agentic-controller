@@ -72,6 +72,34 @@ jobs:
         working-directory: api
         run: go test ./...
 
+  recording-test:
+    permissions:
+      contents: read
+    name: Recording module test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: recording/go.mod
+
+      - name: Verify go.mod is tidy
+        working-directory: recording
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+      # The run-artifact contract and the S3 sink (ADR 0024), shared by the
+      # controller and the harness.
+      - name: Running Tests
+        working-directory: recording
+        run: go test ./...
+
   harness-test:
     permissions:
       contents: read
@@ -124,6 +152,7 @@ jobs:
     needs:
       - test
       - api-test
+      - recording-test
       - harness-test
       - operator-sync-test
     steps:
@@ -131,11 +160,12 @@ jobs:
         env:
           RESULT_TEST: ${{ needs.test.result }}
           RESULT_API_TEST: ${{ needs.api-test.result }}
+          RESULT_RECORDING_TEST: ${{ needs.recording-test.result }}
           RESULT_HARNESS_TEST: ${{ needs.harness-test.result }}
           RESULT_OPERATOR_SYNC_TEST: ${{ needs.operator-sync-test.result }}
         run: |
           FAILED=false
-          for result_var in RESULT_TEST RESULT_API_TEST RESULT_HARNESS_TEST RESULT_OPERATOR_SYNC_TEST; do
+          for result_var in RESULT_TEST RESULT_API_TEST RESULT_RECORDING_TEST RESULT_HARNESS_TEST RESULT_OPERATOR_SYNC_TEST; do
             result="${!result_var}"
             if [[ "$result" != "success" && "$result" != "skipped" ]]; then
               echo "::error::${result_var} = ${result}"

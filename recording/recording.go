@@ -299,6 +299,11 @@ func Verdict(gaps []Gap, writeFailures int) State {
 // ErrNotFound is returned when a recording or stream does not exist.
 var ErrNotFound = errors.New("recording not found")
 
+// ErrCompaction wraps a Finalize error that left the recording's terminal
+// meta.json durable but did not compact every stream. The recording's
+// state is settled; the chunk sequence stays readable.
+var ErrCompaction = errors.New("compaction incomplete")
+
 // ErrOffsetAhead is returned by Append when the caller's expected offset
 // is past the stream's durable length: the caller lost track of what is
 // durable and must resynchronise rather than leave a hole.
