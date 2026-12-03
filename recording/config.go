@@ -32,9 +32,9 @@ const (
 	SinkNone SinkType = ""
 	// SinkS3: an S3-compatible object store.
 	SinkS3 SinkType = "s3"
-	// SinkHub: the Konveyor Hub bucket. The primary integration in ADR
-	// 0024, but its append, read and storage-scoped delete APIs are Hub
-	// work that does not exist yet; this repository cannot build it.
+	// SinkHub: Konveyor Hub's file store, the primary integration (ADR
+	// 0024 §5). Each stream is a Hub file named under agentruns/, which
+	// Hub reserves for these recordings and does not reap.
 	SinkHub SinkType = "hub"
 )
 
@@ -57,6 +57,16 @@ const (
 	EnvS3AccessKeyID     = "KONVEYOR_RECORDING_S3_ACCESS_KEY_ID"
 	EnvS3SecretAccessKey = "KONVEYOR_RECORDING_S3_SECRET_ACCESS_KEY"
 
+	EnvHubURL   = "KONVEYOR_RECORDING_HUB_URL"
+	EnvHubToken = "KONVEYOR_RECORDING_HUB_TOKEN"
+
+	// EnvRunHubURL and EnvRunHubToken are the Hub endpoint and the
+	// per-run Hub token that Hub injects into the runs it creates. The
+	// Hub sink writes with the run's own token by preference (ADR 0024
+	// §9); they are Hub's, not controller-managed.
+	EnvRunHubURL   = "HUB_BASE_URL"
+	EnvRunHubToken = "HUB_TOKEN"
+
 	// EnvSkillLoaderLog is the path the skill-loader init container tees
 	// its own output to, on an emptyDir the agent container also mounts,
 	// so the harness can relay the completed log at startup (ADR 0024 §1).
@@ -67,7 +77,7 @@ const (
 var ManagedEnv = []string{
 	EnvSink, EnvRunNamespace, EnvRunName, EnvRunUID, EnvTTLSeconds,
 	EnvS3Endpoint, EnvS3Bucket, EnvS3Region, EnvS3Prefix, EnvS3Insecure,
-	EnvS3AccessKeyID, EnvS3SecretAccessKey, EnvSkillLoaderLog,
+	EnvS3AccessKeyID, EnvS3SecretAccessKey, EnvHubURL, EnvHubToken, EnvSkillLoaderLog,
 }
 
 // Keys of the sink Secret (--recording-sink-secret).
@@ -86,7 +96,52 @@ const (
 	// delete. Recommended for any shared cluster.
 	SecretKeyWriterAccessKeyID     = "writerAccessKeyID"
 	SecretKeyWriterSecretAccessKey = "writerSecretAccessKey"
+
+	// SecretKeyToken is the controller's Hub token (Hub sink): it needs
+	// the files scope, to read, append to (salvage) and delete
+	// recordings. SecretKeyWriterToken is an optional token handed to runs
+	// that Hub did not create and so carry no HUB_TOKEN of their own; the
+	// controller's own token is never handed to a run.
+	SecretKeyToken       = "token"
+	SecretKeyWriterToken = "writerToken"
 )
+
+// HubConfig locates a Konveyor Hub and the token to use with it.
+type HubConfig struct {
+	URL   string
+	Token string
+}
+
+// Validate reports the first missing required field.
+func (c HubConfig) Validate() error {
+	switch {
+	case c.URL == "":
+		return fmt.Errorf("hub sink: endpoint is required")
+	case c.Token == "":
+		return fmt.Errorf("hub sink: token is required")
+	}
+	return nil
+}
+
+// HubConfigFromSecret reads the controller's sink Secret for the Hub
+// sink. writer selects the optional run credential, which may be empty.
+func HubConfigFromSecret(data map[string][]byte, writer bool) (HubConfig, error) {
+	get := func(k string) string { return strings.TrimSpace(string(data[k])) }
+	if get(SecretKeyPrefix) != "" {
+		// Hub exempts exactly agentruns/ from its file reaper; a prefix
+		// would put recordings where Hub reaps them as orphans.
+		return HubConfig{}, fmt.Errorf("hub sink: %s is not supported; Hub reserves %s/", SecretKeyPrefix, RootDir)
+	}
+	c := HubConfig{URL: strings.TrimRight(get(SecretKeyEndpoint), "/"), Token: get(SecretKeyToken)}
+	if writer {
+		c.Token = get(SecretKeyWriterToken)
+		if c.URL == "" {
+			return c, fmt.Errorf("hub sink: endpoint is required")
+		}
+		return c, nil
+	}
+	return c, c.Validate()
+}
 
 // S3Config locates an S3-compatible bucket and the credential for it.
 type S3Config struct {
@@ -145,6 +200,7 @@ type HarnessConfig struct {
 	Run  RunRef
 	TTL  time.Duration
 	S3   S3Config
+	Hub  HubConfig
 	// SkillLoaderLog is the relayed init-container log, if any.
 	SkillLoaderLog string
 }
@@ -187,6 +243,21 @@ func HarnessConfigFromEnv(getenv func(string) string) (HarnessConfig, bool, erro
 		}
 		c.S3.Insecure, _ = strconv.ParseBool(getenv(EnvS3Insecure))
 		if err := c.S3.Validate(); err != nil {
+			return c, true, err
+		}
+	case SinkHub:
+		// The run's own Hub token first: minted per run and revoked when
+		// it ends. The projected token is the fallback for runs Hub did
+		// not create.
+		c.Hub = HubConfig{URL: getenv(EnvHubURL), Token: getenv(EnvRunHubToken)}
+		if c.Hub.URL == "" {
+			c.Hub.URL = getenv(EnvRunHubURL)
+		}
+		c.Hub.URL = strings.TrimRight(c.Hub.URL, "/")
+		if c.Hub.Token == "" {
+			c.Hub.Token = getenv(EnvHubToken)
+		}
+		if err := c.Hub.Validate(); err != nil {
 			return c, true, err
 		}
 	default:

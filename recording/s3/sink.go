@@ -33,7 +33,6 @@ limitations under the License.
 package s3
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -384,7 +383,7 @@ func (s *Sink) ReadStream(
 		if err != nil {
 			return nil, err
 		}
-		return skip(rc, unit, offset)
+		return recording.SkipUnits(rc, unit, offset)
 	}
 	cs, err := s.chunks(ctx, run, stream)
 	if err != nil {
@@ -405,39 +404,7 @@ func (s *Sink) ReadStream(
 	if lead == 0 {
 		return r, nil
 	}
-	return skip(r, unit, lead)
-}
-
-// skip advances rc past n units and returns a reader positioned there.
-func skip(rc io.ReadCloser, unit recording.Unit, n int64) (io.ReadCloser, error) {
-	if n == 0 {
-		return rc, nil
-	}
-	br := bufio.NewReader(rc)
-	if unit == recording.Bytes {
-		if _, err := io.CopyN(io.Discard, br, n); err != nil && err != io.EOF {
-			_ = rc.Close()
-			return nil, err
-		}
-	} else {
-		for i := int64(0); i < n; i++ {
-			if _, err := br.ReadSlice('\n'); err != nil {
-				if err == bufio.ErrBufferFull {
-					i-- // a long line: keep reading the same one
-					continue
-				}
-				if err == io.EOF {
-					break
-				}
-				_ = rc.Close()
-				return nil, err
-			}
-		}
-	}
-	return struct {
-		io.Reader
-		io.Closer
-	}{br, rc}, nil
+	return recording.SkipUnits(r, unit, lead)
 }
 
 // chunkReader concatenates chunks, opening each lazily.

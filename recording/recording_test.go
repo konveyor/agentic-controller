@@ -112,3 +112,40 @@ func TestS3ConfigFromSecretWriterFallback(t *testing.T) {
 		t.Fatalf("controller credential = %+v", c)
 	}
 }
+
+func TestHubConfig(t *testing.T) {
+	const hubURL, writerToken = "http://hub:8080", "writer"
+	// The controller's own token never reaches a run: the writer config
+	// carries only the optional writer token.
+	data := map[string][]byte{SecretKeyEndpoint: []byte(hubURL + "/"), SecretKeyToken: []byte("ctl")}
+	if c, err := HubConfigFromSecret(data, false); err != nil || c.URL != hubURL || c.Token != "ctl" {
+		t.Fatalf("controller config = %+v, %v", c, err)
+	}
+	if c, err := HubConfigFromSecret(data, true); err != nil || c.Token != "" {
+		t.Fatalf("writer config = %+v, %v", c, err)
+	}
+	data[SecretKeyPrefix] = []byte("x")
+	if _, err := HubConfigFromSecret(data, false); err == nil {
+		t.Fatal("a prefix was accepted for the hub sink")
+	}
+
+	env := map[string]string{
+		EnvSink: "hub", EnvRunNamespace: "ns", EnvRunName: "r", EnvRunUID: "0b6f0c2e-7d1a-4c3b-9e7a-2a4f1f0d9c11",
+		EnvHubURL: hubURL, EnvHubToken: writerToken, EnvRunHubToken: "per-run",
+	}
+	c, ok, err := HarnessConfigFromEnv(func(k string) string { return env[k] })
+	if !ok || err != nil || c.Hub.Token != "per-run" || c.Hub.URL != hubURL {
+		t.Fatalf("harness config = %+v, %v, %v", c.Hub, ok, err)
+	}
+	delete(env, EnvRunHubToken)
+	delete(env, EnvHubURL)
+	env[EnvRunHubURL] = "http://hub-from-run"
+	c, _, err = HarnessConfigFromEnv(func(k string) string { return env[k] })
+	if err != nil || c.Hub.Token != writerToken || c.Hub.URL != "http://hub-from-run" {
+		t.Fatalf("fallback config = %+v, %v", c.Hub, err)
+	}
+	delete(env, EnvHubToken)
+	if _, _, err := HarnessConfigFromEnv(func(k string) string { return env[k] }); err == nil {
+		t.Fatal("no token was accepted")
+	}
+}

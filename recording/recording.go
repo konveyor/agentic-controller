@@ -26,6 +26,7 @@ limitations under the License.
 package recording
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -350,4 +351,37 @@ type Source interface {
 type ReadWriteSink interface {
 	Sink
 	Source
+}
+
+// SkipUnits advances rc past n units (bytes or lines) and returns a
+// reader positioned there. Past the end it returns an empty reader.
+func SkipUnits(rc io.ReadCloser, unit Unit, n int64) (io.ReadCloser, error) {
+	if n == 0 {
+		return rc, nil
+	}
+	br := bufio.NewReader(rc)
+	if unit == Bytes {
+		if _, err := io.CopyN(io.Discard, br, n); err != nil && err != io.EOF {
+			_ = rc.Close()
+			return nil, err
+		}
+	} else {
+		for i := int64(0); i < n; i++ {
+			if _, err := br.ReadSlice('\n'); err != nil {
+				if err == bufio.ErrBufferFull {
+					i-- // a long line: keep reading the same one
+					continue
+				}
+				if err == io.EOF {
+					break
+				}
+				_ = rc.Close()
+				return nil, err
+			}
+		}
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{br, rc}, nil
 }
