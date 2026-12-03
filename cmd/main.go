@@ -403,17 +403,16 @@ func main() {
 				CertName:    metricsCertName,
 				KeyName:     metricsCertKey,
 				TLSOpts:     tlsOpts,
-				Insecure:    !secureMetrics,
 				Log:         ctrl.Log.WithName("recording-api"),
 			}
-			if secureMetrics {
-				filter, err := filters.WithAuthenticationAndAuthorization(mgr.GetConfig(), mgr.GetHTTPClient())
-				if err != nil {
-					setupLog.Error(err, "Failed to build the recording listener's auth filter")
-					os.Exit(1)
-				}
-				srv.Filter = filter
+			// Always authenticated and over TLS, whatever --metrics-secure
+			// says: this serves transcripts and logs from every namespace.
+			filter, err := filters.WithAuthenticationAndAuthorization(mgr.GetConfig(), mgr.GetHTTPClient())
+			if err != nil {
+				setupLog.Error(err, "Failed to build the recording listener's auth filter")
+				os.Exit(1)
 			}
+			srv.Filter = filter
 			if err := mgr.Add(srv); err != nil {
 				setupLog.Error(err, "Failed to set up the recording read listener")
 				os.Exit(1)

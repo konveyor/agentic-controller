@@ -101,16 +101,14 @@ type Server struct {
 	Client client.Reader
 	// PodLogs reads live container logs. Nil serves saved logs only.
 	PodLogs PodLogs
-	// Filter authenticates and authorizes every request; nil serves
-	// unauthenticated (tests, and --metrics-secure=false installs).
+	// Filter authenticates and authorizes every request. Start refuses
+	// to serve without one.
 	Filter metricsserver.Filter
 	// CertDir/CertName/KeyName locate a serving certificate; when absent
 	// a self-signed one is generated, as for the metrics server.
 	CertDir, CertName, KeyName string
 	// TLSOpts adjust the TLS configuration (HTTP/2 off by default).
 	TLSOpts []func(*tls.Config)
-	// Insecure serves plain HTTP (tests only).
-	Insecure bool
 	// PollInterval paces follows; DefaultPollInterval when zero.
 	PollInterval time.Duration
 	Log          logr.Logger
@@ -130,12 +128,12 @@ func (s *Server) Handler() http.Handler {
 
 // Start implements manager.Runnable.
 func (s *Server) Start(ctx context.Context) error {
-	handler := s.Handler()
-	if s.Filter != nil {
-		var err error
-		if handler, err = s.Filter(s.Log, handler); err != nil {
-			return fmt.Errorf("recording read listener filter: %w", err)
-		}
+	if s.Filter == nil {
+		return errors.New("recording read listener: refusing to serve without an authentication filter")
+	}
+	handler, err := s.Filter(s.Log, s.Handler())
+	if err != nil {
+		return fmt.Errorf("recording read listener filter: %w", err)
 	}
 	ln, err := s.listen(ctx)
 	if err != nil {
@@ -156,9 +154,6 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 func (s *Server) listen(ctx context.Context) (net.Listener, error) {
-	if s.Insecure {
-		return (&net.ListenConfig{}).Listen(ctx, "tcp", s.BindAddress)
-	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	for _, op := range s.TLSOpts {
 		op(cfg)

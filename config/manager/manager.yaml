@@ -94,6 +94,11 @@ spec:
         - containerPort: 8443
           name: https
           protocol: TCP
+        # The recording read listener (ADR 0024); it listens only when
+        # --recording-sink is set.
+        - containerPort: 8444
+          name: recording
+          protocol: TCP
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false

@@ -16,7 +16,7 @@ spec:
   - name: recording
     port: 8444
     protocol: TCP
-    targetPort: 8444
+    targetPort: recording
   selector:
     control-plane: controller-manager
     app.kubernetes.io/name: agentic-controller
