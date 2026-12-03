@@ -1,9 +1,11 @@
 kind: feature
 description: >
-  Record each AgentRun's transcript, agent log and skill-loader log to an
-  S3-compatible sink so they outlive the run (ADR 0024). Recording is enabled
-  with --recording-sink=s3 and --recording-sink-secret. Recordings are
-  loss-aware and redacted; status.recording reports complete, incomplete or
-  skipped. When the harness dies, the controller salvages the pod log's
-  unrecorded tail. Recordings are reaped after a TTL (30 days by default) and
-  served in-cluster through an authenticated read listener.
+  Record each AgentRun's transcript, agent log and skill-loader log so they
+  outlive the run (ADR 0024). They are written to Konveyor Hub's file store
+  (--recording-sink=hub) or an S3-compatible store (--recording-sink=s3),
+  configured by --recording-sink-secret. Recordings are loss-aware and
+  redacted; status.recording reports complete, incomplete or skipped. When
+  the harness dies, the controller salvages the pod log's unrecorded tail.
+  Recordings are reaped after a TTL (30 days by default) and served in-cluster
+  through an authenticated read listener. The Hub sink requires a Hub with the
+  agentruns/ file reservation.

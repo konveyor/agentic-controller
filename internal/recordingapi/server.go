@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package recordingapi serves the run-artifact read contract (ADR 0024 §7)
-// from the controller, for sinks the controller owns (S3):
+// from the controller's sink, Hub or S3:
 //
 //	GET /agentruns/{namespace}/{name}/{uid}/transcript?offset=<line>&follow=
 //	GET /agentruns/{namespace}/{name}/{uid}/logs?container=<name>&offset=<byte>&line=<count>&follow=
@@ -24,7 +24,9 @@ limitations under the License.
 // It is an in-cluster listener beside the metrics and health servers,
 // behind the same authentication and authorization filter the metrics
 // endpoint uses (a SubjectAccessReview on the non-resource path), with no
-// Route, Ingress or browser-facing surface. Hub proxies to it and makes
+// Route, Ingress or browser-facing surface. On the S3 sink Hub proxies to
+// it; on the Hub sink Hub may serve its own files directly, and this
+// listener serves the same contract either way. Hub makes
 // the application-scoped authorization decision itself; this server makes
 // none beyond "may this caller read run artifacts at all".
 //
