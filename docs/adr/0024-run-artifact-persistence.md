@@ -3,7 +3,7 @@ adr: "0024"
 title: "Run Artifact Persistence: Recorded Transcripts and Logs"
 description: "Defines who records an AgentRun's transcript and logs, the pluggable sink they are written to, and who owns reading and expiring them."
 status: proposed
-status_note: "Section 7's per-sink division of labour is the decision reviewers should scrutinise first; it is restated as open question 1."
+status_note: "Deletion authority is the controller's on both sinks (settled in review); section 7's divided read path is what reviewers should scrutinise first, restated as open question 1."
 date: "2026-11-18"
 last_updated: null
 authors:
@@ -222,11 +222,15 @@ controller propagates it to every stage AgentRun it creates.
 
 The sink itself is configured on the controller — a flag naming the sink
 type and a reference to a Secret holding its endpoint and credentials —
-and is cluster-wide. The controller projects what the harness needs into
-the Sandbox spec, the same way it already delivers other runtime
-configuration. Per-namespace sinks are plausible and deliberately not in
-this decision; adding them later means changing where the configuration is
-read from, not how recording works.
+and is cluster-wide. Both components read from this configuration as
+their role requires: the harness's appends authenticate with the sink's
+write path (for Hub, its existing per-run Hub token; §9), and the
+controller's reaper authenticates with the same Secret's storage
+credential for deletion (§8). The controller projects what the harness
+needs into the Sandbox spec, the same way it already delivers other
+runtime configuration. Per-namespace sinks are plausible and
+deliberately not in this decision; adding them later means changing
+where the configuration is read from, not how recording works.
 
 ### 5. The sink is an append-chunk interface, not a filesystem
 
@@ -236,6 +240,9 @@ chunks to named streams and finalizes them:
 ```go
 // Sink is the pluggable persistence boundary. Implementations are
 // responsible for durability; callers are responsible for ordering.
+// The harness exercises Open, Append and Finalize; the controller's
+// reaper exercises Delete (§8) — deletion authority is the controller's
+// on every sink.
 type Sink interface {
     // Open returns a writer for one named stream of one run. Calling
     // Open again for a stream that already has content resumes it.
@@ -364,12 +371,7 @@ already stamps `konveyor.io/application` on the CR — ADR 0006; for
 retained recordings it keeps the UID-keyed mapping). Where that
 association lives is Hub's to decide; the contract names the input.
 
-**Who implements that contract depends on the sink**, because the
-controller cannot reach the Hub bucket. The harness's Hub token is
-per-run and self-revoked on exit, so any post-run Hub access would require
-the controller to hold a standing Hub credential — which principle 1
-forbids and ADR 0006 rejected. Rather than amend that principle, the work
-divides:
+**Who serves reads depends on the sink.** The work divides:
 
 - **S3 sink.** The controller serves the contract from an in-process
   listener alongside the metrics and health servers the manager already
@@ -380,19 +382,25 @@ divides:
   of the key layout.
 - **Hub sink.** Hub already holds the bytes; routing them out to the
   controller and back would be absurd. Hub serves the same contract
-  directly from its own bucket, and reaps it, following the layout in §6
-  and the expiry the controller stamps on the CR (§8), which Hub already
-  has RBAC to read (`config/hub-rbac/`).
+  directly from its own bucket, following the layout in §6.
 
-The controller therefore never holds a Hub credential, and Hub never holds
-an S3 credential. What each component can reach is what it already had.
+Reads are therefore divided by sink; **deletion is not.** The controller
+deletes on both sinks, through the same `Sink.Delete` operation (§5). For
+S3 it uses the sink's credentials; for Hub it uses a storage-scoped
+bucket credential, configured with the sink (§4) and bound to the
+`agentruns/` prefixes — never an application API token. Principle 1
+draws its line at domain coupling: the controller does not call Hub for
+inventory, application data, or token minting. A storage endpoint that
+happens to be operated by Hub is no more a domain coupling than an S3
+endpoint operated by anyone else, and from the controller's side of the
+`Sink` interface the two are indistinguishable.
 
-**This is the decision most in need of review** — see open question 1. It
-buys principle 1 at the price of issue #341's criterion that the
-controller, and only the controller, deletes the data: for the Hub sink,
-the controller defines retention and Hub enforces it. It also means the §2
-salvage pass works only for the S3 sink; a hard-killed harness on the Hub
-sink yields an `incomplete` recording with no salvaged tail.
+**The divided read path is the decision most in need of review** — see
+open question 1. It keeps application authorization and serving in Hub
+and storage ownership in the controller, but it splits the read
+implementation across two codebases, and it means the §2 salvage pass
+works only for the S3 sink: a hard-killed harness on the Hub sink yields
+an `incomplete` recording with no salvaged tail.
 
 **In-process, for now.** A separate artifact-server Deployment would buy
 independent scaling and restart isolation at the cost of another
@@ -468,13 +476,19 @@ sink's prefixes, so it works equally on artifacts whose CR is long gone —
 which is why §6 puts the run's identity in the prefix and the expiry in
 `meta.json` as well as on the CR.
 
-Deletion authority belongs to whoever serves the sink (§7): the controller
-for S3, Hub for its own bucket. No backend lifecycle rule and no unrelated
-janitor may remove these objects. For the Hub sink specifically, Hub's
-existing bucket reaper must treat the `agentruns/` tree as not its own.
-Expressing that as an explicit, documented prefix contract — rather than
-the prototype's accident of writing somewhere Hub happens not to sweep —
-is a condition of accepting this ADR.
+**Deletion authority is the controller's, on both sinks.** The artifacts
+are created by the controller's recording pipeline — the harness writes
+them under controller-directed configuration — so their lifecycle belongs
+to the controller, uniformly for S3 and Hub. The controller's reaper
+deletes expired recordings through the same `Sink.Delete` operation (§5)
+on either sink, using the storage-scoped credential configured with the
+sink (§7). No backend lifecycle rule and no unrelated janitor may remove
+these objects. For the Hub sink specifically, Hub's existing bucket
+reaper must treat the `agentruns/` tree as not its own. Expressing that
+as an explicit, documented prefix contract — rather than the prototype's
+accident of writing somewhere Hub happens not to sweep — is a condition
+of accepting this ADR; with the controller as sole deletion authority,
+that contract is also the difference between one reaper and none.
 
 ### 9. Secrets
 
@@ -545,9 +559,13 @@ sandbox model.
 
 **A standing Hub credential for the controller.** Would let the controller
 own write, read, reap and delete uniformly across both sinks, honouring
-issue #341's "only the controller deletes" criterion. Rejected because it
-makes the controller a Hub client, which principle 1 forbids and ADR 0006
-rejected on its own merits; adopting it means amending both.
+issue #341's "only the controller deletes" criterion. As an application
+API token it is rejected: it makes the controller a Hub client for domain
+data, which principle 1 forbids and ADR 0006 rejected on its own merits.
+Review later settled the deletion half of this uniformly — the controller
+deletes on both sinks (§8) — but through a storage-scoped bucket
+credential rather than application standing, which keeps principle 1's
+line intact.
 
 **Mounting Hub's bucket PVC into the controller and the sandboxes.** Would
 keep uniform controller ownership without any Hub API call, leaving
@@ -573,8 +591,9 @@ issue #341 that put storage in the controller: artifacts would land only
 where the platform supplies a store (an S3 sink becomes platform work
 rather than an in-repo default), and deletion would belong to whichever
 platform stores the data rather than to the controller — a criterion
-§7 already concedes for the Hub sink, so the question is whether it
-should be conceded everywhere. It is also weaker on the transcript
+§7 originally conceded for the Hub sink, a concession review has since
+withdrawn (§8), and one this alternative would give up entirely. It is
+also weaker on the transcript
 artifact itself: the runtime's persisted history is runtime-specific —
 goose persists sessions in SQLite, and nothing guarantees another ACP
 runtime persists anything — and it lacks the harness-synthetic frames,
@@ -593,7 +612,9 @@ boundary.
 surfaces in a component that had neither. This is the first time the
 controller serves data rather than reconciling state, and that is a real
 widening of its role, bounded deliberately: authenticated, in-cluster
-only, no authorization decisions, no browser exposure.
+only, no authorization decisions, no browser exposure. The reaper deletes
+on both sinks (§8), which makes the controller the sole deletion
+authority for run artifacts.
 
 **The controller gains `pods/log` RBAC**, which it does not have today,
 for the salvage pass alone. Avoiding this permission was an argument
@@ -606,10 +627,11 @@ sink must degrade to an `incomplete` recording rather than a failed run.
 
 **Hub gains real work for the primary sink**: an append-capable bucket
 API for the harness, the read contract in §7, the reserved `agentruns/`
-prefix, and expiry enforcement. None of it exists today, and none of it
-lives in this repository. The S3 sink is what is buildable and testable
-here end to end; the Hub sink is a cross-repository dependency. Sequencing
-should reflect that, even though Hub is the primary integration.
+prefix, and a storage-scoped deletion surface for the controller's
+reaper (§8). None of it exists today, and none of it lives in this
+repository. The S3 sink is what is buildable and testable here end to
+end; the Hub sink is a cross-repository dependency. Sequencing should
+reflect that, even though Hub is the primary integration.
 
 **Agent output becomes durable, and outlives the run.** This is the point,
 and it is also the risk. Source code, tool output, and whatever the agent
@@ -626,24 +648,19 @@ the read contract in §7.
 
 ## Open questions
 
-1. **Is the per-sink division of labour in §7 right?** This is the
-   decision the author is least sure of and the one reviewers should
-   weigh first. Letting Hub serve and reap its own bucket keeps the
-   controller free of a Hub credential and keeps principle 1 intact, but
-   it gives up issue #341's "the controller, and only the controller,
-   deletes the data," splits the read implementation across two
-   codebases, and leaves the salvage pass working only on the
-   non-primary sink. The two rejected alternatives — a standing Hub
-   credential, or a shared bucket PVC — are written up under Approaches
-   with what each costs. A fourth position, raised in review and also
-   written up under Approaches, goes further: recording as a
-   harness/platform capability with the controller holding no storage
-   role at all. It is the simplest boundary in this repository and the
-   closest to the proven prototype, and what it costs is exactly the
-   issue's requirements — an in-repo S3 path and controller-owned
-   deletion. Whether those requirements are load-bearing is the question
-   this ADR cannot answer for itself; it is the first thing reviewers
-   should settle.
+1. **Is the divided read path in §7 right?** Deletion is settled: the
+   controller deletes on both sinks (§8), per review. What remains open
+   is serving. Letting Hub serve reads from its own bucket keeps
+   application authorization where it already lives and avoids routing
+   bytes out of Hub and back, but it splits the read implementation
+   across two codebases and leaves the salvage pass working only on the
+   non-primary sink. A position raised in review and written up under
+   Approaches goes further: recording as a harness/platform capability
+   with the controller holding no storage role at all — the simplest
+   boundary in this repository and the closest to the proven prototype,
+   but it gives up both the issue's in-repo S3 path and the settled
+   controller-owned deletion. Whether the S3 requirement is load-bearing
+   is the first thing reviewers should settle.
 2. **Flush cadence and chunk size.** The prototype fsyncs roughly once a
    second. For the S3 sink that cadence sets the object count, and an hour
    of a chatty run is 3,600 keys before compaction. Time-or-size,
