@@ -719,6 +719,12 @@ spec:
                     - prefix
                     - sink
                     type: object
+                  settled:
+                    description: |-
+                      Settled is set once the controller has finalized, in the sink, a
+                      recording whose harness never did (ADR 0024 §2): the backstop has
+                      run and will not run again.
+                    type: boolean
                   skipReason:
                     description: SkipReason says why a skipped run was not recorded.
                     enum:

@@ -28,6 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	konveyoriov1alpha1 "github.com/konveyor/agentic-controller/api/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
 	"github.com/konveyor/agentic-controller/recording"
 	recordings3 "github.com/konveyor/agentic-controller/recording/s3"
 )
@@ -44,13 +47,15 @@ func (f *fakePodLogs) Stream(_ context.Context, _, _ string, opts *corev1.PodLog
 	return io.NopCloser(strings.NewReader(f.text)), nil
 }
 
+const lostRunName = "lost"
+
 func lostHarnessRun() *konveyoriov1alpha1.AgentRun {
 	end := metav1.NewTime(time.Date(2026, 11, 18, 14, 10, 0, 0, time.UTC))
 	ttl := int64(3600)
 	return &konveyoriov1alpha1.AgentRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "lost", Namespace: testNamespace, UID: types.UID(recTestUID)},
+		ObjectMeta: metav1.ObjectMeta{Name: lostRunName, Namespace: testNamespace, UID: types.UID(recTestUID)},
 		Status: konveyoriov1alpha1.AgentRunStatus{
-			Phase: konveyoriov1alpha1.AgentRunPhaseFailed, SandboxName: "lost", CompletionTime: &end,
+			Phase: konveyoriov1alpha1.AgentRunPhaseFailed, SandboxName: lostRunName, CompletionTime: &end,
 			Recording: &konveyoriov1alpha1.RecordingStatus{
 				State:      konveyoriov1alpha1.RecordingStateIncomplete,
 				Location:   &konveyoriov1alpha1.RecordingLocation{Sink: "s3", Prefix: "x/"},
@@ -78,7 +83,7 @@ func TestSalvageAppendsOnlyTheUnrecordedTailOnce(t *testing.T) {
 		"2026-11-18T14:05:01.000000000Z tail one",
 		"2026-11-18T14:09:59.000000000Z tail two",
 	}, "\n") + "\n"}
-	r := &AgentRunReconciler{Recording: NewStaticSinkProvider(recording.SinkS3, sink), RecordingSalvage: true, PodLogs: logs}
+	r := &AgentRunReconciler{Client: podClient(t), Recording: NewStaticSinkProvider(recording.SinkS3, sink), RecordingSalvage: true, PodLogs: logs}
 
 	if changed, res := r.runBackstop(ctx, run); !changed || res.RequeueAfter != 0 {
 		t.Fatalf("runBackstop = %v, %+v", changed, res)
@@ -102,6 +107,7 @@ func TestSalvageAppendsOnlyTheUnrecordedTailOnce(t *testing.T) {
 	// A replayed reconcile (the status patch was lost) must not append the
 	// tail again: the terminal meta.json is the marker.
 	run.Status.Recording.Gaps[0].Salvaged = false
+	run.Status.Recording.Settled = false
 	if changed, _ := r.runBackstop(ctx, run); !changed {
 		t.Fatal("second pass did not settle")
 	}
@@ -119,7 +125,7 @@ func TestBackstopWithoutSalvageStillSettlesTheSink(t *testing.T) {
 	ctx := context.Background()
 	sink := recordings3.New(recordings3.NewMemoryStore(), "")
 	run := lostHarnessRun()
-	r := &AgentRunReconciler{Recording: NewStaticSinkProvider(recording.SinkS3, sink)} // salvage off
+	r := &AgentRunReconciler{Client: podClient(t), Recording: NewStaticSinkProvider(recording.SinkS3, sink)} // salvage off
 	if changed, _ := r.runBackstop(ctx, run); !changed {
 		t.Fatal("backstop did not run")
 	}
@@ -135,8 +141,66 @@ func TestSkippedRunIsNeverSalvaged(t *testing.T) {
 	run := lostHarnessRun()
 	run.Status.Recording = &konveyoriov1alpha1.RecordingStatus{State: konveyoriov1alpha1.RecordingStateSkipped, SkipReason: konveyoriov1alpha1.RecordingSkipDisabled}
 	logs := &fakePodLogs{}
-	r := &AgentRunReconciler{Recording: NewStaticSinkProvider(recording.SinkS3, recordings3.New(recordings3.NewMemoryStore(), "")), RecordingSalvage: true, PodLogs: logs}
+	r := &AgentRunReconciler{
+		Client:           podClient(t),
+		Recording:        NewStaticSinkProvider(recording.SinkS3, recordings3.New(recordings3.NewMemoryStore(), "")),
+		RecordingSalvage: true, PodLogs: logs,
+	}
 	if changed, _ := r.runBackstop(context.Background(), run); changed || logs.calls != 0 {
 		t.Fatalf("skipped run salvaged (changed=%v, calls=%d)", changed, logs.calls)
+	}
+}
+
+// podClient is a fake client holding the given sandbox pods.
+func podClient(t *testing.T, pods ...client.Object) client.Client {
+	return fake.NewClientBuilder().WithScheme(recordingTestScheme(t)).WithObjects(pods...).Build()
+}
+
+func sandboxPod(agent corev1.ContainerState) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: lostRunName, Namespace: testNamespace},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{
+			{Name: agentContainerName, State: agent},
+		}},
+	}
+}
+
+// A run can fail while its agent container is yet to run or still
+// running; the backstop waits rather than race the live harness, and
+// settles once the container has terminated.
+func TestBackstopWaitsForTheAgentContainer(t *testing.T) {
+	ctx := context.Background()
+	sink := recordings3.New(recordings3.NewMemoryStore(), "")
+	for _, tc := range []struct {
+		name  string
+		state corev1.ContainerState
+		wait  bool
+	}{
+		{"waiting", corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"}}, true},
+		{"running", corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, true},
+		{"terminated", corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := lostHarnessRun()
+			r := &AgentRunReconciler{Client: podClient(t, sandboxPod(tc.state)), Recording: NewStaticSinkProvider(recording.SinkS3, sink)}
+			changed, res := r.runBackstop(ctx, run)
+			if tc.wait && (changed || res.RequeueAfter == 0) {
+				t.Fatalf("backstop ran over a live agent (changed=%v, %+v)", changed, res)
+			}
+			if !tc.wait && (!changed || !run.Status.Recording.Settled) {
+				t.Fatalf("backstop did not settle (changed=%v, settled=%v)", changed, run.Status.Recording.Settled)
+			}
+		})
+	}
+}
+
+// Once settled, the backstop never touches the sink again — even when no
+// tail was salvaged.
+func TestSettledRecordingIsLeftAlone(t *testing.T) {
+	run := lostHarnessRun()
+	run.Status.Recording.Settled = true
+	r := &AgentRunReconciler{Client: podClient(t), Recording: NewStaticSinkProvider(recording.SinkS3, nil)}
+	if changed, res := r.runBackstop(context.Background(), run); changed || res.RequeueAfter != 0 {
+		t.Fatalf("settled recording revisited (changed=%v, %+v)", changed, res)
 	}
 }

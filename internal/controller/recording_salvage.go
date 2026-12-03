@@ -27,7 +27,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -61,10 +63,11 @@ func (c ClientsetPodLogs) Stream(ctx context.Context, namespace, pod string, opt
 }
 
 // needsSalvage reports whether a terminal run's recording was started and
-// never finalized by its harness — the backstop's case (ADR 0024 §2).
+// never finalized by its harness — the backstop's case (ADR 0024 §2) —
+// and the backstop has not yet settled it.
 func needsSalvage(run *konveyoriov1alpha1.AgentRun) bool {
 	rec := run.Status.Recording
-	if rec == nil || rec.State != konveyoriov1alpha1.RecordingStateIncomplete || rec.Location == nil {
+	if rec == nil || rec.State != konveyoriov1alpha1.RecordingStateIncomplete || rec.Location == nil || rec.Settled {
 		return false
 	}
 	for _, g := range rec.Gaps {
@@ -158,12 +161,13 @@ func (r *AgentRunReconciler) reconcileRecordingBackstop(ctx context.Context, run
 	return nil
 }
 
-// markSalvaged mirrors the backstop's outcome onto the status gap. A gap
-// that stays unsalvaged keeps needsSalvage true, and the next pass finds
-// the terminal meta.json and returns at once: meta.json, not the status,
-// is the durable marker.
+// markSalvaged mirrors the backstop's outcome onto the status and marks
+// the recording settled, so the backstop does not run again. meta.json
+// stays the durable marker: if this status patch is lost, the next pass
+// finds the terminal meta.json and only mirrors it.
 func markSalvaged(run *konveyoriov1alpha1.AgentRun, salvaged bool) {
 	rec := run.Status.Recording
+	rec.Settled = true
 	for i := range rec.Gaps {
 		if rec.Gaps[i].Reason == recording.GapHarnessLost {
 			rec.Gaps[i].Salvaged = salvaged
@@ -228,9 +232,42 @@ func (r *AgentRunReconciler) runBackstop(ctx context.Context, run *konveyoriov1a
 	if !needsSalvage(run) {
 		return false, ctrl.Result{}
 	}
+	// A run can fail while its agent container has yet to start (a
+	// startup deadline) or is still running: the sandbox outlives the
+	// verdict. Finalizing then would race a live harness writing the same
+	// recording, so the backstop waits until the container is done.
+	if running, err := r.agentMayStillRun(ctx, run); err != nil || running {
+		return false, ctrl.Result{RequeueAfter: recordingBackstopRequeue}
+	}
 	if err := r.reconcileRecordingBackstop(ctx, run); err != nil {
 		log.FromContext(ctx).Info("recording backstop will be retried", "agentRun", run.Name, "error", err.Error())
 		return false, ctrl.Result{RequeueAfter: recordingBackstopRequeue}
 	}
 	return true, ctrl.Result{}
+}
+
+// agentMayStillRun reports whether the run's agent container could still
+// be writing its recording: the sandbox pod exists, is not finished, and
+// its agent container has not terminated.
+func (r *AgentRunReconciler) agentMayStillRun(ctx context.Context, run *konveyoriov1alpha1.AgentRun) (bool, error) {
+	if run.Status.SandboxName == "" {
+		return false, nil
+	}
+	var pod corev1.Pod
+	err := r.Get(ctx, types.NamespacedName{Namespace: run.Namespace, Name: run.Status.SandboxName}, &pod)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return false, nil
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name == agentContainerName {
+			return cs.State.Terminated == nil, nil
+		}
+	}
+	return true, nil // not started yet
 }

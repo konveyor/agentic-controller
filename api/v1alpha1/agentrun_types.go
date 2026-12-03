@@ -448,6 +448,12 @@ type RecordingStatus struct {
 	// carries the authoritative expiry (last durable flush plus the TTL).
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+
+	// Settled is set once the controller has finalized, in the sink, a
+	// recording whose harness never did (ADR 0024 §2): the backstop has
+	// run and will not run again.
+	// +optional
+	Settled bool `json:"settled,omitempty"`
 }
 
 // AgentRunStatus defines the observed state of an AgentRun.
