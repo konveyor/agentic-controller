@@ -43,7 +43,10 @@ type fakeHub struct {
 	files map[uint]*fakeFile
 	// loseNextPatch makes the next PATCH land but answer 500.
 	loseNextPatch bool
-	token         string
+	// ghost, when set, is listed once more after it is deleted: a
+	// listing that raced a meta.json replacement.
+	ghost *File
+	token string
 }
 
 type fakeFile struct {
@@ -80,6 +83,10 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var out []File
 		for id, f := range h.files {
 			out = append(out, File{ID: id, Name: f.name})
+		}
+		if h.ghost != nil {
+			out = append(out, *h.ghost)
+			h.ghost = nil
 		}
 		slices.SortFunc(out, func(a, b File) int { return int(a.ID) - int(b.ID) })
 		_ = json.NewEncoder(w).Encode(out)
@@ -243,5 +250,21 @@ func TestBadTokenIsAnError(t *testing.T) {
 	var se *StatusError
 	if _, err := s.Meta(context.Background(), run); !errors.As(err, &se) || se.Code != http.StatusUnauthorized {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A listing that raced a meta.json replacement resolves a deleted file;
+// Meta must retry rather than report the recording as having no meta.
+func TestMetaRetriesAcrossReplacement(t *testing.T) {
+	ctx := context.Background()
+	h, s := newFakeHub(t)
+	if err := s.WriteMeta(ctx, run, recording.Meta{State: recording.StateRecording}); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.ghost = &File{ID: 999, Name: run.Dir() + recording.MetaFile}
+	h.mu.Unlock()
+	if m, err := s.Meta(ctx, run); err != nil || m.State != recording.StateRecording {
+		t.Fatalf("meta = %+v, %v", m, err)
 	}
 }

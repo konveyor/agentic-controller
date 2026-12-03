@@ -428,17 +428,37 @@ func (s *Sink) WriteMeta(ctx context.Context, run recording.RunRef, meta recordi
 	return nil
 }
 
-// Meta implements recording.Sink.
+// metaAttempts bounds Meta's retries across a concurrent replacement.
+const metaAttempts = 4
+
+// Meta implements recording.Sink. A meta.json can be replaced between the
+// listing and the read; the file it resolved is then gone, but the
+// recording is not. That 404 is retried against a fresh listing and is
+// never reported as ErrNotFound — the reaper deletes recordings it is told
+// have no meta.json.
 func (s *Sink) Meta(ctx context.Context, run recording.RunRef) (recording.Meta, error) {
-	files, err := s.runFiles(ctx, run)
-	if err != nil {
-		return recording.Meta{}, err
+	for attempt := 1; ; attempt++ {
+		files, err := s.runFiles(ctx, run)
+		if err != nil {
+			return recording.Meta{}, err
+		}
+		ids := files[recording.MetaFile]
+		if len(ids) == 0 {
+			return recording.Meta{}, fmt.Errorf("%w: %s%s", recording.ErrNotFound, run.Dir(), recording.MetaFile)
+		}
+		m, err := s.readMeta(ctx, ids[len(ids)-1])
+		if errors.Is(err, recording.ErrNotFound) {
+			if attempt < metaAttempts {
+				continue
+			}
+			return recording.Meta{}, fmt.Errorf("%s%s kept changing while being read", run.Dir(), recording.MetaFile)
+		}
+		return m, err
 	}
-	ids := files[recording.MetaFile]
-	if len(ids) == 0 {
-		return recording.Meta{}, fmt.Errorf("%w: %s%s", recording.ErrNotFound, run.Dir(), recording.MetaFile)
-	}
-	rc, err := s.c.Get(ctx, ids[len(ids)-1])
+}
+
+func (s *Sink) readMeta(ctx context.Context, id uint) (recording.Meta, error) {
+	rc, err := s.c.Get(ctx, id)
 	if err != nil {
 		return recording.Meta{}, err
 	}
