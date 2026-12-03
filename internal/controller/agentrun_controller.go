@@ -54,6 +54,7 @@ import (
 
 	"github.com/konveyor/agentic-controller/api/skill"
 	konveyoriov1alpha1 "github.com/konveyor/agentic-controller/api/v1alpha1"
+	"github.com/konveyor/agentic-controller/recording"
 )
 
 const (
@@ -157,6 +158,7 @@ var reservedMountPaths = []string{
 	path.Dir(ParamsFilePath), // /run/konveyor
 	workspaceDir,             // /workspace
 	tmpDir,                   // /tmp
+	recordingRelayDir,        // /opt/konveyor-recording
 	"/var/run/secrets/kubernetes.io/serviceaccount", // injected by Kubernetes
 }
 
@@ -194,6 +196,16 @@ type AgentRunReconciler struct {
 	// no default deadline; fatal pod errors still fail runs immediately.
 	// Set from --agentrun-startup-deadline.
 	DefaultStartupDeadline *time.Duration
+
+	// Recording is the configured run-artifact sink (ADR 0024). Nil, or a
+	// provider with no sink type, records nothing: every run's recording
+	// is skipped with reason noSink and the harness is told so.
+	Recording *SinkProvider
+
+	// RecordingTTL is the default retention of a done recording, for runs
+	// that do not set spec.recording.ttlSeconds. Zero means
+	// DefaultRecordingTTL. Set from --recording-ttl.
+	RecordingTTL time.Duration
 
 	// apiReader reads directly from the API server, bypassing the manager
 	// cache. It is used where a cache miss would otherwise be acted on
@@ -781,6 +793,16 @@ func (r *AgentRunReconciler) createSandbox(
 		return "", fmt.Errorf("building env vars: %w", err)
 	}
 
+	// Recording (ADR 0024): decide the gate, project the harness's sink
+	// credential, and always emit the managed recording environment —
+	// last, and with any user copy already dropped by buildEnvVars — so a
+	// run can never point its writes somewhere else.
+	recPlan, err := r.planRecording(ctx, run)
+	if err != nil {
+		return "", fmt.Errorf("planning recording: %w", err)
+	}
+	env = append(env, recPlan.env...)
+
 	// Create the params.json ConfigMap and mount it at
 	// /run/konveyor/params.json.
 	paramsVolume, paramsMount, err := r.createParamsConfigMap(ctx, run, params)
@@ -866,6 +888,18 @@ func (r *AgentRunReconciler) createSandbox(
 	volumes = append(volumes, fmVolumes...)
 	volumeMounts = append(volumeMounts, fmMounts...)
 
+	loader := skillLoaderContainer(r.SkillLoaderImage, skillSrc, loaderMounts)
+	if recPlan.recorded {
+		// The skill-loader exits before the harness starts, so it tees its
+		// own log onto a shared emptyDir that the harness relays to the
+		// sink at startup — no pod log API, identical on every sink.
+		relay, loaderMount, agentMount := recordingRelayVolume()
+		volumes = append(volumes, relay)
+		volumeMounts = append(volumeMounts, agentMount)
+		loader.VolumeMounts = append(loader.VolumeMounts, loaderMount)
+		loader.Env = append(loader.Env, corev1.EnvVar{Name: recording.EnvSkillLoaderLog, Value: skillLoaderLogPath})
+	}
+
 	// Create the Sandbox CR.
 	serviceEnabled := true
 	sandbox := &sandboxv1beta1.Sandbox{
@@ -891,6 +925,11 @@ func (r *AgentRunReconciler) createSandbox(
 							labelAgentRun:  run.Name,
 							labelAgent:     agent.Name,
 						},
+						// The run's UID, for the harness's downward-API
+						// identity (ADR 0024 §5).
+						Annotations: map[string]string{
+							annotationAgentRunUID: string(run.UID),
+						},
 					},
 					Spec: corev1.PodSpec{
 						// Never restart — a failed container must reach a terminal
@@ -900,9 +939,7 @@ func (r *AgentRunReconciler) createSandbox(
 						// pull blips, node eviction) are not retried. Bounded
 						// retry (backoffLimit-style) can be added later if needed.
 						RestartPolicy: corev1.RestartPolicyNever,
-						InitContainers: []corev1.Container{
-							skillLoaderContainer(r.SkillLoaderImage, skillSrc, loaderMounts),
-						},
+						InitContainers: []corev1.Container{loader},
 						Containers: []corev1.Container{
 							{
 								Name:  agentContainerName,
@@ -957,6 +994,7 @@ func (r *AgentRunReconciler) createSandbox(
 		return "", fmt.Errorf("creating Sandbox: %w", err)
 	}
 
+	run.Status.Recording = recPlan.status
 	return sandboxName, nil
 }
 
@@ -1140,6 +1178,12 @@ func (r *AgentRunReconciler) buildEnvVars(
 	// identity (one field user-supplied, the other the harness default).
 	for _, e := range run.Spec.Env {
 		if e.Name == gitAuthorNameEnv || e.Name == gitAuthorEmailEnv {
+			continue
+		}
+		// The recording environment is controller-managed too (ADR
+		// 0024): a user copy could redirect this run's writes into
+		// another run's prefix. createSandbox emits the real values.
+		if isManagedRecordingEnv(e.Name) {
 			continue
 		}
 		env = append(env, e)
@@ -1953,6 +1997,12 @@ func (r *AgentRunReconciler) patchRunStatus(
 	run *konveyoriov1alpha1.AgentRun,
 	original *konveyoriov1alpha1.AgentRun,
 ) (ctrl.Result, error) {
+	// The recording backstop runs here, the one funnel every terminal
+	// transition passes through — not at each of the sites that fail a
+	// run — so no terminal run is left reporting an active recording.
+	if isTerminalPhase(run.Status.Phase) {
+		r.settleRecording(run)
+	}
 	if err := r.Status().Patch(ctx, run, client.MergeFrom(original)); err != nil {
 		log.FromContext(ctx).Error(err, "Failed to patch AgentRun status",
 			"agentRun", run.Name)
