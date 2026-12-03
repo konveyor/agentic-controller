@@ -162,12 +162,16 @@ carry the sequence numbers that would reveal the drop
 (`harness/internal/acp/wsclient.go`). A recorder that persists
 everything it receives can therefore still have missed frames. Recording
 changes that: the recorder subscribes at the raw level, where each
-notification carries a sequence number, and at `Finalize` it reconciles
-its highest recorded sequence against the run connection's terminal
-sequence. Any shortfall — an upstream drop, a full recorder queue, or a
-dropped final suffix — becomes a trailing gap marker and an `incomplete`
-verdict. A clean write path over a lossy subscription is reported as
-what it is: incomplete.
+notification carries a sequence number, and it watches the sequence
+numbers *as they arrive*, not only in total — a gap between received
+sequences (frame 2 dropped, frames 1 and 3 recorded) is invisible to a
+highest-versus-terminal check but is caught on arrival. At `Finalize`
+the recorder additionally reconciles its highest recorded sequence
+against the run connection's terminal sequence, which is the only way
+to see a dropped final suffix. Any shortfall — an upstream drop, a full
+recorder queue, a mid-stream gap, or a dropped final suffix — becomes a
+gap marker and an `incomplete` verdict. A clean write path over a lossy
+subscription is reported as what it is: incomplete.
 
 **Recording must never fail a run.** An unreachable sink degrades the run
 to an `incomplete` recording; it does not degrade the run.
@@ -251,6 +255,11 @@ type Sink interface {
     Finalize(ctx context.Context, run RunRef, meta Meta) error
     // Delete removes every artifact belonging to a run.
     Delete(ctx context.Context, run RunRef) error
+    // List returns every recording prefix the sink holds. The reaper
+    // uses it to find recordings whose CR is gone (§8).
+    List(ctx context.Context) ([]RunRef, error)
+    // Meta returns a recording's durable meta.json.
+    Meta(ctx context.Context, run RunRef) (Meta, error)
 }
 
 type StreamWriter interface {
@@ -261,6 +270,16 @@ type StreamWriter interface {
     Close() error
 }
 ```
+
+Discovery is part of the contract, and deliberately backend-neutral:
+because recordings outlive their CRs, the reaper cannot walk the API to
+find them — it lists prefixes through `List` and reads each recording's
+`meta.json` through `Meta`, on either sink. `Delete` removes the chunks
+of a prefix first and its `meta.json` last: the meta is the durable
+retry marker, so a partially deleted prefix remains discoverable and
+re-deletable on the next pass — necessary, because the controller is
+the sole deletion authority and an unrecoverable partial delete would
+otherwise leave artifacts no component would ever remove.
 
 **`Append` is idempotent.** An append can be durable yet lose its
 response, leaving the caller unsure whether a retry will write the chunk
@@ -337,15 +356,30 @@ on notifications alone would drop them.
 
 `meta.json` is written atomically at each flush, not only at finalize,
 and carries `ttlSeconds` alongside the recording state and the timestamp
-of the last durable flush. It is the bucket's self-describing copy of
-what `status.recording` reports — the two deliberately carry the same
-facts, because the bucket must be interpretable without the cluster and
-the cluster queryable without the bucket. Two rules then hold with no
-component's cooperation, surviving both a dead harness and a deleted CR
-(§8): a recording whose `meta.json` never reached a terminal state is
+of the last durable flush. It is durable **before the first chunk of the
+recording is written**: from the moment a prefix exists it carries its
+own TTL, so a harness that dies between creating the prefix and its
+first flush leaves nothing to reap. It is the bucket's self-describing
+copy of what `status.recording` reports — the two deliberately carry the
+same facts, because the bucket must be interpretable without the cluster
+and the cluster queryable without the bucket. Two rules then hold with
+no component's cooperation, surviving both a dead harness and a deleted
+CR (§8): a recording whose `meta.json` never reached a terminal state is
 `incomplete` **by inspection** — the absence is the signal, no one needs
-to write the final state — and its expiry is the last durable flush plus
-the TTL, so a reaper never needs the CR to know when it is due.
+to write the final state — and, once the recording is done, its expiry
+is the last durable flush plus the TTL, so a reaper never needs the CR
+to know when it is due.
+
+**Done, not quiet.** That expiry rule never applies to an active
+recording: while the run's CR exists and is not in a terminal phase, the
+reaper does not touch the prefix however stale its flushes — a
+long-running run between frames is quiet, not dead. A recording is
+eligible for expiry only when its `meta.json` reached a terminal state
+(expiry: ended, plus the TTL) or when it is abandoned — non-terminal
+`meta.json` and either no CR or a terminal CR. A quiet-but-active run
+whose CR is deleted is not a case the platform keeps: deleting a CR
+cancels the run, which terminates the harness, which makes the recording
+abandoned.
 
 ### 7. Who may touch the sink, and who serves reads
 
@@ -474,7 +508,10 @@ AgentRun finalizer does **not** delete artifacts; deleting a run removes
 its index, not its history. The reaper is keyed on expiry and walks the
 sink's prefixes, so it works equally on artifacts whose CR is long gone —
 which is why §6 puts the run's identity in the prefix and the expiry in
-`meta.json` as well as on the CR.
+`meta.json` as well as on the CR. It never touches a prefix whose CR
+exists and is non-terminal, however stale the flushes (§6); prefixes
+with no CR are found by listing through the sink, not by walking the
+API (§5).
 
 **Deletion authority is the controller's, on both sinks.** The artifacts
 are created by the controller's recording pipeline — the harness writes
@@ -529,10 +566,12 @@ already minted per run. But API scopes are not prefix bindings — a token
 permitted to call the bucket API is not thereby restricted to one run's
 prefixes — and workflow stages share a single token today (ADR 0006),
 which would let any stage reach its siblings' artifacts. The Hub bucket
-API must therefore bind each token to the run UIDs whose prefixes it may
-touch (for stage runs: the workflow's stage set, or per-stage bucket
-tokens). That binding is explicit Hub-side work, not something the
-existing scopes provide.
+API must therefore bind each token to exactly one run UID, and stage
+runs get per-stage bucket tokens rather than sharing the workflow's —
+a stage-set binding would let each stage reach its siblings' prefixes,
+which is precisely the cross-run reach this section forbids. That
+binding is explicit Hub-side work, not something the existing scopes
+provide.
 
 ## Approaches considered
 
