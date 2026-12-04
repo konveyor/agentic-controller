@@ -809,11 +809,7 @@ func itemIndent(line string) int {
 // harness runs, and when it is not, records why.
 func classifyVerifyItem(label, value string) planStep {
 	step := planStep{Label: strings.Join(strings.Fields(label), " ")}
-	value = strings.TrimSpace(value)
-	// `- Build: `mvn clean compile`` — the backticks are Markdown, not shell.
-	if len(value) > 1 && strings.HasPrefix(value, "`") && strings.HasSuffix(value, "`") {
-		value = strings.TrimSpace(strings.Trim(value, "`"))
-	}
+	value = verifyUnwrapMarkdown(value)
 	switch first := verifyFirstWord(value); {
 	case verifyProseLabels[strings.ToLower(step.Label)]:
 		step.Skip = "manual steps, not a command the harness can run or score"
@@ -843,6 +839,71 @@ func classifyVerifyItem(label, value string) planStep {
 		step.Command = value
 	}
 	return step
+}
+
+// verifyUnwrapMarkdown takes the Markdown off a Verification value, leaving
+// what a shell should see. Two shapes reach here from real plans:
+//
+//   - A Build line with the colon inside the bold label and the command in a
+//     code span leaves the closing `**` on the value, because
+//     verificationItem's label ends at the colon. Handed to `sh -c`, the
+//     asterisks glob the clone's top-level files and the command fails on
+//     `README.md: command not found`.
+//   - A Test value of `mvn test` in a code span followed by "(if tests
+//     exist)." is a command and a remark about it. Run whole, it failed
+//     with a shell syntax error: a measured failure for a plan whose
+//     command was fine.
+//
+// A value that opens with a code span is that span: the span is the part the
+// plan marked as code, and the text after it is about the command, not part
+// of it. That holds only when the span is the only one: a value naming
+// `mvn package` and then `java -jar target/app.jar` names two commands, and
+// picking one would skip the other — a pass over a check that never ran, the
+// worse way for this parser to be wrong (see verifyLooksLikeProse). Such a
+// value is left whole, so it still runs and fails loudly.
+func verifyUnwrapMarkdown(value string) string {
+	value = strings.TrimSpace(value)
+	// Leading emphasis left over from the label: `**`, `__`, `*` or `_`
+	// followed by a space, a code span or nothing. No command starts that
+	// way — `*` alone would glob the working directory — so this cannot eat
+	// one.
+	for _, mark := range []string{"**", "__", "*", "_"} {
+		rest, ok := strings.CutPrefix(value, mark)
+		if ok && (rest == "" || rest[0] == '`' || rest[0] == ' ' || rest[0] == '\t') {
+			value = strings.TrimSpace(rest)
+			break
+		}
+	}
+	if !strings.HasPrefix(value, "`") {
+		return value
+	}
+	// A CommonMark code span: an opening run of n backticks closed by the
+	// next run of exactly n, so a double-backtick span keeps single
+	// backticks inside it.
+	n := len(value) - len(strings.TrimLeft(value, "`"))
+	fence := value[:n]
+	for i := n; i < len(value); {
+		j := strings.Index(value[i:], fence)
+		if j < 0 {
+			return value
+		}
+		j += i
+		k := j + n
+		if k < len(value) && value[k] == '`' {
+			// A longer run is not this span's closer; skip past it.
+			for k < len(value) && value[k] == '`' {
+				k++
+			}
+			i = k
+			continue
+		}
+		code, rest := strings.TrimSpace(value[n:j]), value[k:]
+		if code == "" || strings.Contains(rest, "`") {
+			return value
+		}
+		return code
+	}
+	return value
 }
 
 // verifyFirstWord is the value's first word, lowercased and stripped of
