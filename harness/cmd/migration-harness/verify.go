@@ -219,6 +219,12 @@ var (
 	// where no letter precedes it — while a sentence always does. See
 	// verifyLooksLikeProse.
 	verifySentence = regexp.MustCompile(`[A-Za-z][.!?]["')]?(\s+[A-Z]|$)`)
+	// verifyCodeSentence is the same boundary after a closing code span: a
+	// sentence that ends on the command it names, as in "If tests exist, run
+	// `mvn test`." The full stop follows a backtick, not a letter, so
+	// verifySentence misses it. See verifyLooksLikeProse for where it
+	// applies.
+	verifyCodeSentence = regexp.MustCompile("`[.!?][\"')]?(\\s+[A-Z]|$)")
 	// verifyQuoted matches a single- or double-quoted span, whose contents
 	// are an argument the shell passes along rather than anything the
 	// sentence test should read: `echo 'Build passed.'` is a command.
@@ -946,7 +952,15 @@ func verifyLooksLikeProse(value string) bool {
 	if verifyShellOperator.MatchString(value) {
 		return false
 	}
-	return verifySentence.MatchString(verifyQuoted.ReplaceAllString(value, " "))
+	unquoted := verifyQuoted.ReplaceAllString(value, " ")
+	if verifySentence.MatchString(unquoted) {
+		return true
+	}
+	// A sentence that ends on a code span. Only for a value that does not
+	// open with one: verifyUnwrapMarkdown has already reduced a lone leading
+	// span to its command, so a value still opening with a backtick names
+	// two commands, and it runs whole rather than being skipped.
+	return !strings.HasPrefix(value, "`") && verifyCodeSentence.MatchString(unquoted)
 }
 
 // notRun builds the recorded "nothing was measured" result. It carries a

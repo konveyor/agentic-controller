@@ -684,6 +684,32 @@ func TestClassifyVerifyItemNeverRunsProse(t *testing.T) {
 		},
 		{name: "an explicit none", label: "Test", value: "none"},
 		{
+			// Both from a local-model plan: a sentence that ends on the
+			// command it names ran whole and failed on `If: command not
+			// found`.
+			name:  "a sentence ending on a code span",
+			label: "Test",
+			value: "If tests exist, run `mvn test`.",
+		},
+		{
+			name:  "a sentence naming its command mid-way",
+			label: "Deployment",
+			value: "Build native image if desired via `mvn package -Pnative`.",
+		},
+		{
+			name:        "a lone code span with a full stop is its command",
+			label:       "Test",
+			value:       "`mvn test`.",
+			wantCommand: "mvn test",
+		},
+		{
+			// Two commands: run whole so it fails loudly, never skipped.
+			name:        "two code spans ending in a full stop still run",
+			label:       "Run",
+			value:       "`mvn package` then `java -jar target/app.jar`.",
+			wantCommand: "`mvn package` then `java -jar target/app.jar`.",
+		},
+		{
 			name:        "a command whose argument is a dotted path",
 			label:       "Build",
 			value:       "mvn -q -f pom.xml clean verify",
