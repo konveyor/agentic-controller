@@ -36,8 +36,8 @@ RUN dnf install -y \
 
 # Source and dependency pins are shared by local, PR, and release builds.
 # Git is also required by the frozen deepagents-acp dependency during uv sync.
-ARG LIGHTSPEED_REPOSITORY=https://github.com/djzager/lightspeed-agentic-sandbox.git
-ARG LIGHTSPEED_REVISION=c254c823e4226741d9429cbef4c57925ee3fdc9c
+ARG LIGHTSPEED_REPOSITORY=https://github.com/fabianvf/lightspeed-agentic-sandbox.git
+ARG LIGHTSPEED_REVISION=e0c9ad9cc64eb2f3031861bc7af88d3de4f6c3e9
 ARG UV_VERSION=0.8.11
 ARG CONTROLLER_REVISION=unknown
 ARG CONTROLLER_PR_HEAD_REVISION=unknown
