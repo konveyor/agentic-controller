@@ -13,8 +13,11 @@
 #
 # Compiles offline first, so a warm local Maven repository answers in seconds; if an artifact is not
 # cached it retries online once, so a real new dependency still resolves and an invented one fails.
-# Needs bash, git and mvn.
+# Under each error about a class, package or method that does not exist it adds a "->" line saying
+# where that class really lives, or what the type's methods are (see find-class), so the fix is a
+# lookup rather than a guess. Needs bash, git, mvn and a JDK.
 set -u
+here=$(cd "$(dirname "$0")" && pwd)
 all=0; [ "${1:-}" = "--all" ] && all=1
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
 
@@ -37,6 +40,70 @@ deps=$(grep -E 'Could not (find|resolve|transfer) artifact|Non-resolvable|was no
 # pom.xml problems stop Maven before it compiles anything.
 pom=$(grep -E "^\[ERROR\] +'[^']+' for [^ ]+ is missing|^\[ERROR\] +Non-parseable POM|^\[ERROR\] +Malformed POM|^\[ERROR\] +'[^']+' must be unique" <<<"$out" | sed -E 's/^\[ERROR\] +//; s/ @ line.*//' | sort -u | head -8)
 nover=$(grep -oE "'dependencies\.dependency\.version' for [^ :]+:[^ :]+" <<<"$pom" | sed -E 's/.* for //' | sort -u)
+# ---- hints: where a missing class really lives -------------------------------------------------
+index=""
+lookup() { # simple class name [package it was looked for in] -> "a.b.Name (jar), ..." best first, or nothing
+  "$here/find-class" --rank "$1" "${2:-}" | head -4 | paste -sd ',' | sed 's/,/, /g'
+}
+same_suffix() { # jakarta.foo.bar -> real packages named like it, best first
+  "$here/find-class" --packages "$1" | head -4 | paste -sd ',' | sed 's/,/, /g'
+}
+methods_of() { # fully qualified type -> its public method names, from javap, cached per type
+  local t=$1 f=$cache/javap-$1.txt
+  if [ ! -e "$f" ]; then
+    [ "$(ls "$cache" 2>/dev/null | grep -c '^javap-')" -ge 8 ] && return
+    javap -public -cp "$(cat "$cache/classpath.txt" 2>/dev/null)" "$t" 2>/dev/null |
+      grep -oE '[A-Za-z0-9_$]+\(' | tr -d '(' | sort -u >"$f"
+  fi
+  cat "$f"
+}
+hint() {
+  local e=$1 file ln pkg src name found sym m t
+  file=${e%%:\[*}; ln=${e#*:\[}; ln=${ln%%,*}
+  if [[ $e =~ package\ (javax|jakarta)\.(ejb|jms)\ does\ not\ exist ]]; then
+    if [ "${BASH_REMATCH[2]}" = ejb ]; then
+      echo "Quarkus has no EJB: there is no ${BASH_REMATCH[1]}.ejb to import. Replace each EJB annotation as references/annotation-map.md says, or remove it"
+    else
+      echo "Quarkus has no JMS here: there is no ${BASH_REMATCH[1]}.jms to import. Use SmallRye Reactive Messaging as references/pattern-map.md says"
+    fi
+  elif [[ $e =~ package\ ([A-Za-z0-9_.]+)\ does\ not\ exist ]]; then
+    pkg=${BASH_REMATCH[1]}
+    src=$(sed -n "${ln}p" "$file" 2>/dev/null)
+    if [[ $src =~ import\ +(static\ +)?${pkg//./\\.}\.([A-Z][A-Za-z0-9_]*) ]]; then
+      name=${BASH_REMATCH[2]}; found=$(lookup "$name" "$pkg")
+      if [ -n "$found" ]; then echo "there is no package $pkg; $name is $found"
+      else echo "there is no package $pkg, and no class $name anywhere in the JDK or on the classpath: remove the use, or add the extension references/dependency-map.md names"; fi
+    else
+      found=$(same_suffix "$pkg")
+      if [ -n "$found" ]; then echo "there is no package $pkg; packages that do exist: $found"
+      else echo "there is no package $pkg in the JDK or on the classpath: remove the use, or add the extension references/dependency-map.md names"; fi
+    fi
+  elif [[ $e =~ symbol:\ (class|variable)\ ([A-Z][A-Za-z0-9_]*) ]]; then
+    name=${BASH_REMATCH[2]}; found=$(lookup "$name")
+    if [ -n "$found" ]; then echo "$name is $found: import that, if it is the one you mean"
+    elif [ "${BASH_REMATCH[1]}" = class ]; then echo "no class $name exists in the JDK or on the classpath: do not invent one"; fi
+  elif [[ $e =~ symbol:\ method\ ([A-Za-z0-9_]+)\( ]]; then
+    m=${BASH_REMATCH[1]}; t=""
+    [[ $e =~ location:\ (variable|class|interface)\ [A-Za-z0-9_]*\ ?(of\ type\ )?([A-Za-z0-9_.]+\.[A-Za-z0-9_]+) ]] && t=${BASH_REMATCH[3]}
+    [ -z "$t" ] && return
+    found=$(methods_of "$t")
+    [ -z "$found" ] && return
+    if grep -qx "$m" <<<"$found"; then echo "$t has $m(), but not with these argument types: find-class -m $t"
+    else echo "$t has no method $m(); its methods: $( { grep "^${m:0:3}" <<<"$found"; grep -v "^${m:0:3}" <<<"$found"; } | head -30 | paste -sd ' ')"; fi
+  fi
+}
+annotate() { # error lines on stdin -> the same lines, each followed by its hint
+  local line h
+  index=$("$here/find-class" --index 2>/dev/null) || index=""
+  cache=$(dirname "$index")
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    [ -n "$index" ] || continue
+    h=$(hint "${line#  }")
+    [ -n "$h" ] && printf '      -> %s\n' "$h"
+  done
+}
+
 changed=$( { git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u)
 total=$(grep -c . <<<"$errors")
 [ -z "$errors" ] && total=0
@@ -66,7 +133,7 @@ fi
 if [ $all -eq 1 ]; then
   echo "COMPILE FAILED: $total error(s). Fix them all."
   [ -n "$deps" ] && { echo; echo "Dependencies Maven could not resolve (the artifact or version does not exist; do not invent one):"; sed 's/^/  /' <<<"$deps"; }
-  [ -n "$errors" ] && { echo; echo "Errors:"; head -40 <<<"$errors" | sed 's/^/  /'; }
+  [ -n "$errors" ] && { echo; echo "Errors:"; head -40 <<<"$errors" | sed 's/^/  /' | annotate; }
   [ "$total" -eq 0 ] && [ -z "$deps" ] && { echo; grep -E '^\[ERROR\]' <<<"$out" | head -15 | sed 's/^/  /'; }
   exit 1
 fi
@@ -87,7 +154,7 @@ fi
 if [ -n "$mine" ]; then
   echo
   echo "Errors in files you changed (fix these):"
-  sed 's/^/  /' <<<"$mine"
+  sed 's/^/  /' <<<"$mine" | annotate
 fi
 others=$(grep -v -F -x -f <(printf '%s\n' "$mine") <<<"$errors" | head -15)
 if [ -n "$others" ]; then

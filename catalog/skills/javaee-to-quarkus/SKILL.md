@@ -54,3 +54,22 @@ After each phase, and before you commit it, run `/opt/skills/javaee-to-quarkus/s
 Never make an earlier phase's leftovers compile by stubbing or commenting code out, or by adding Java EE API dependencies back: `javaee-api`, `jakarta.jakartaee-api`, `jboss-*-api_*_spec`, or single-spec jars such as `jakarta.jms-api`, `jakarta.xml.bind-api` and `jakarta.activation-api`. Either undoes the migration. When code needs one of those APIs, add the Quarkus extension that `references/dependency-map.md` names for it. If the gate still fails on your own changes and you cannot fix them, stop and report to the user.
 
 Without the script, approximate it: `mvn -q validate dependency:resolve` must pass after every phase, and judge `mvn compile` errors only in the files the phase changed.
+
+## Use only APIs that exist
+
+Every package, class and method you write must exist in the JDK or in a dependency of the project. Models often invent a plausible rename, so check before you write one:
+
+- A `javax` package becomes `jakarta` only where a table in this skill says so. Java SE packages keep `javax`: `javax.sql`, `javax.naming`, `javax.crypto`, `javax.net`, `javax.security.auth`, `javax.security.cert`, `javax.transaction.xa`, `javax.xml.parsers`, `javax.xml.transform`, `javax.annotation.processing`. There is no `jakarta.sql`, `jakarta.naming` or `jakarta.crypto`.
+- Quarkus has no EJB. There is no `jakarta.ejb`: replace each EJB annotation as `references/annotation-map.md` says, or remove it.
+- Quarkus has no JMS API here. Use SmallRye Reactive Messaging as `references/pattern-map.md` says, not `jakarta.jms`.
+
+Before you import a class or call a method that neither this skill nor the project's own code shows you, look it up with `/opt/skills/javaee-to-quarkus/scripts/find-class` (in the agent pod; elsewhere `scripts/find-class` in this skill's directory), run from the project root:
+
+| Command | Answers |
+|---|---|
+| `find-class DataSource` | which classes of that name exist, best match first: `javax.sql.DataSource (jdk)` |
+| `find-class jakarta.sql` | whether a package exists, and the real packages named like it |
+| `find-class -m org.jboss.logging.Logger` | a class's public methods and their parameters |
+
+`check-compile` adds a `->` line under each error about a package, class or method that does not exist, saying where it really is or what the class does have. Use that name; do not try another guess.
+
