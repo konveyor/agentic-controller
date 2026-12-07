@@ -42,7 +42,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y \
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 # Build goose from source (BUILDING_LINUX.md)
-ARG GOOSE_VERSION=v1.55.0
+ARG GOOSE_VERSION=v1.62.0
 WORKDIR /src/goose
 RUN git clone https://github.com/aaif-goose/goose.git . \
     && git checkout ${GOOSE_VERSION} \
