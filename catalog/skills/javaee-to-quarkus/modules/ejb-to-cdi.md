@@ -85,7 +85,9 @@ Remove all `Hashtable`, `InitialContext`, `Context.lookup`, JNDI imports.
 
 ## Build gate
 
-Run `mvn compile`. Common issues:
+Before you commit, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` (see the build gate in `SKILL.md`): there must be no errors in the files this phase changed. Errors in classes that later phases migrate are expected; leave them. Message-driven beans are migrated in the Messaging phase.
+
+Common issues in this phase's files:
 - Missing `quarkus-arc` extension in pom.xml
 - Dangling references to deleted Remote interfaces
 - JNDI lookup code still present

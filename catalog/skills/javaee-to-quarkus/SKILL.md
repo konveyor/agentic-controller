@@ -22,7 +22,7 @@ This migration goes beyond a javax-to-jakarta namespace rename. It replaces the 
 
 ## Phases
 
-Execute in order. After each phase, run the project build and stop if it fails.
+Execute in order. After each phase, run that phase's build gate (see [Build gate](#build-gate)).
 
 1. **Build Config** — Restructure pom.xml: WAR→JAR, add Quarkus BOM and plugin, replace Java EE dependencies with Quarkus extensions. See `modules/build-config.md`.
 2. **App Config** — Replace persistence.xml with application.properties, remove web.xml and beans.xml. See `modules/app-config.md`.
@@ -37,8 +37,20 @@ Load each phase's module when starting that phase. Each module contains before/a
 
 ## Build gate
 
-After completing each phase:
-1. Detect the project's build tool (check metadata `build_tool` field above, or detect from project files: `pom.xml` → `mvn compile`)
-2. Run the build
-3. If it fails, fix the issue before proceeding
-4. If you cannot fix it, stop and report to the user
+The phases migrate the application in stages, so between phases the project is meant to be partly broken. Once Build Config replaces the Java EE dependencies, every class still using `javax.ejb`, `javax.jms` and the like stops compiling until its own phase migrates it. A full `mvn compile` therefore fails after every phase except the last, and most of those errors are not the current phase's to fix.
+
+After each phase, and before you commit it, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` from the project root. That is where the agentic controller installs this skill; elsewhere, run `scripts/check-compile` from this skill's directory on disk. Some runtimes show skill files to their file tools under a virtual path such as `/skills/...`, which the shell cannot run. The script builds the project and reports only what the current phase owns:
+
+- compile errors in files changed since the last commit
+- dependencies Maven cannot resolve (that artifact or version does not exist: use the one `references/dependency-map.md` names, do not guess another)
+- otherwise `NOTHING TO FIX IN YOUR CHANGES`: commit the phase, even though other files still fail
+
+| Phase | The gate passes when |
+|---|---|
+| Build Config | every dependency resolves; compile errors in Java sources are expected |
+| App Config, EJB to CDI, Messaging, Lifecycle | there are no errors in the files the phase changed |
+| Cleanup | the whole build passes: `check-compile --all` reports nothing |
+
+Never make an earlier phase's leftovers compile by stubbing or commenting code out, or by adding Java EE API dependencies back: `javaee-api`, `jakarta.jakartaee-api`, `jboss-*-api_*_spec`, or single-spec jars such as `jakarta.jms-api`, `jakarta.xml.bind-api` and `jakarta.activation-api`. Either undoes the migration. When code needs one of those APIs, add the Quarkus extension that `references/dependency-map.md` names for it. If the gate still fails on your own changes and you cannot fix them, stop and report to the user.
+
+Without the script, approximate it: `mvn -q validate dependency:resolve` must pass after every phase, and judge `mvn compile` errors only in the files the phase changed.

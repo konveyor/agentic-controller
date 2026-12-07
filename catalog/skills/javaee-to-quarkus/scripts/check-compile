@@ -1,0 +1,103 @@
+#!/bin/bash
+# check-compile: build the project and report only what the current migration phase owns.
+#
+# Between phases the project is meant to be partly broken (see "Build gate" in SKILL.md), so a plain
+# `mvn compile` mixes this phase's mistakes with errors that later phases will remove. This prints:
+#   - every compile error in a file changed since the last commit (one line each, javac's symbol and
+#     location details folded in);
+#   - every dependency Maven cannot resolve (the artifact or version does not exist);
+#   - otherwise NOTHING TO FIX IN YOUR CHANGES, exit 0, with the remaining errors for information.
+#
+#   check-compile         errors in changed files count (phases)
+#   check-compile --all   every error counts (the final Cleanup gate, or fixing a build)
+#
+# Compiles offline first, so a warm local Maven repository answers in seconds; if an artifact is not
+# cached it retries online once, so a real new dependency still resolves and an invented one fails.
+# Needs bash, git and mvn.
+set -u
+all=0; [ "${1:-}" = "--all" ] && all=1
+cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
+
+out=$(mvn -B -q -o compile 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -qE 'offline mode|Could not resolve|has not been downloaded|Cannot access' <<<"$out"; then
+  out=$(mvn -B -q compile 2>&1); rc=$?
+fi
+
+# One line per error, with javac's "symbol:" / "location:" detail lines folded in.
+errors=$(awk -v pwd="$PWD/" '
+  function flush() { if (cur != "") print cur; cur = "" }
+  /^\[ERROR\] .*\.java:\[[0-9]+,[0-9]+\]/ {
+    flush(); cur = substr($0, 9); if (index(cur, pwd) == 1) cur = substr(cur, length(pwd) + 1); next }
+  cur != "" && /^ +(symbol|location|required|found|reason) *:/ { x = $0; gsub(/ +/, " ", x); cur = cur " |" x; next }
+  { flush() }
+  END { flush() }' <<<"$out" |
+  # Maven repeats each error without its detail lines; keep the most detailed copy.
+  awk -F ' [|]' '{ if (length($0) > length(best[$1])) best[$1] = $0 } END { for (k in best) print best[k] }' | sort)
+deps=$(grep -E 'Could not (find|resolve|transfer) artifact|Non-resolvable|was not found in|Failure to find|is missing, no dependency' <<<"$out" | sed -E 's/^\[ERROR\] *//' | sort -u | head -8)
+# pom.xml problems stop Maven before it compiles anything.
+pom=$(grep -E "^\[ERROR\] +'[^']+' for [^ ]+ is missing|^\[ERROR\] +Non-parseable POM|^\[ERROR\] +Malformed POM|^\[ERROR\] +'[^']+' must be unique" <<<"$out" | sed -E 's/^\[ERROR\] +//; s/ @ line.*//' | sort -u | head -8)
+nover=$(grep -oE "'dependencies\.dependency\.version' for [^ :]+:[^ :]+" <<<"$pom" | sed -E 's/.* for //' | sort -u)
+changed=$( { git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u)
+total=$(grep -c . <<<"$errors")
+[ -z "$errors" ] && total=0
+
+mine=""
+if [ -n "$changed" ] && [ -n "$errors" ]; then
+  mine=$(grep -F -f <(sed 's#$#:[#' <<<"$changed") <<<"$errors")
+fi
+[ $all -eq 1 ] && mine=$errors
+nmine=$(grep -c . <<<"$mine"); [ -z "$mine" ] && nmine=0
+
+if [ $rc -eq 0 ]; then
+  echo "COMPILE OK: no errors."
+  exit 0
+fi
+if [ -n "$pom" ]; then
+  echo "POM FAILED: Maven could not read pom.xml, so nothing was compiled. Fix pom.xml first:"
+  sed 's/^/  /' <<<"$pom"
+  if [ -n "$nover" ]; then
+    echo
+    echo "A dependency with no version must be managed by the Quarkus BOM. These are not, which usually"
+    echo "means the artifact does not exist under that name (do not invent one; use the dependency map):"
+    sed 's/^/  /' <<<"$nover"
+  fi
+  exit 1
+fi
+if [ $all -eq 1 ]; then
+  echo "COMPILE FAILED: $total error(s). Fix them all."
+  [ -n "$deps" ] && { echo; echo "Dependencies Maven could not resolve (the artifact or version does not exist; do not invent one):"; sed 's/^/  /' <<<"$deps"; }
+  [ -n "$errors" ] && { echo; echo "Errors:"; head -40 <<<"$errors" | sed 's/^/  /'; }
+  [ "$total" -eq 0 ] && [ -z "$deps" ] && { echo; grep -E '^\[ERROR\]' <<<"$out" | head -15 | sed 's/^/  /'; }
+  exit 1
+fi
+if [ "$nmine" -eq 0 ] && [ -z "$deps" ] && [ "$total" -gt 0 ]; then
+  echo "NOTHING TO FIX IN YOUR CHANGES: all $total error(s) are in files you did not change (expected"
+  echo "while the migration is partway through). Your dependencies resolve. You can commit."
+  echo
+  echo "Other errors, for information only (first 15):"
+  head -15 <<<"$errors" | sed 's/^/  /'
+  exit 0
+fi
+echo "COMPILE FAILED: $total error(s) in total, $nmine in files you changed since the last commit."
+if [ -n "$deps" ]; then
+  echo
+  echo "Dependencies Maven could not resolve (the artifact or version does not exist; do not invent one):"
+  sed 's/^/  /' <<<"$deps"
+fi
+if [ -n "$mine" ]; then
+  echo
+  echo "Errors in files you changed (fix these):"
+  sed 's/^/  /' <<<"$mine"
+fi
+others=$(grep -v -F -x -f <(printf '%s\n' "$mine") <<<"$errors" | head -15)
+if [ -n "$others" ]; then
+  echo
+  echo "Other errors (first 15):"
+  sed 's/^/  /' <<<"$others"
+fi
+if [ "$total" -eq 0 ] && [ -z "$deps" ]; then
+  echo
+  echo "Maven output:"
+  grep -E '^\[ERROR\]' <<<"$out" | head -15 | sed 's/^/  /'
+fi
+exit 1
