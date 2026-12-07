@@ -126,7 +126,21 @@ if [ -n "$pom" ]; then
     echo
     echo "A dependency with no version must be managed by the Quarkus BOM. These are not, which usually"
     echo "means the artifact does not exist under that name (do not invent one; use the dependency map):"
-    sed 's/^/  /' <<<"$nover"
+    # Name what the BOM does manage under the same prefix: quarkus-smallrye-reactive-messaging-jms
+    # -> quarkus-smallrye-reactive-messaging-amqp, -kafka, ...
+    repo=${MAVEN_REPO:-$HOME/.m2/repository}
+    managed=$(cat "$repo"/io/quarkus/platform/quarkus-bom/*/quarkus-bom-*.pom "$repo"/io/quarkus/quarkus-bom/*/quarkus-bom-*.pom 2>/dev/null |
+      grep -oE '<artifactId>[^<]+</artifactId>' | sed -E 's#</?artifactId>##g' | grep -vE -- '-(deployment|spi|dev|codestarts?)$' | sort -u)
+    while IFS= read -r ga; do
+      echo "  $ga"
+      [ -n "$managed" ] || continue
+      a=${ga#*:} like=""
+      while [[ $a == *-* ]] && [ -z "$like" ]; do
+        a=${a%-*}
+        like=$(grep -E "^${a}(-|$)" <<<"$managed" | head -8 | paste -sd ' ' | sed 's/ /, /g')
+      done
+      [ -n "$like" ] && echo "      -> the Quarkus BOM has no ${ga#*:}; it does manage: $like"
+    done <<<"$nover"
   fi
   exit 1
 fi
