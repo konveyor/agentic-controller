@@ -35,6 +35,14 @@ Execute in order. After each phase, run that phase's build gate (see [Build gate
 
 Load each phase's module when starting that phase. Each module contains before/after code examples and references mapping tables in `references/`. Apply every applicable transformation to the codebase.
 
+## Keep code the framework calls
+
+A class that no Java code calls is often still live, because the server calls it: message listeners, servlet filters and listeners, scheduled jobs and timers, startup and shutdown hooks, JAX-RS providers, CDI observers. The server finds them by an annotation, by a deployment descriptor (`web.xml`, `ejb-jar.xml`, `weblogic-*.xml`), or by registration code in the class itself, such as `setMessageListener(this)`.
+
+Before a plan step or a phase deletes one of these as unused, name the evidence that nothing activates it. "No Java callers" and "no annotation" are not evidence. Check three places and stop: its annotations, the deployment descriptors, and its own registration code. Do not search the whole repository.
+
+If you find no such evidence, do not delete it: migrate the trigger with the logic (a JMS listener becomes an `@Incoming` method on the same destination, see `modules/messaging.md`) and say in the plan, or in the commit message, that its activation is unconfirmed.
+
 ## Build gate
 
 The phases migrate the application in stages, so between phases the project is meant to be partly broken. Once Build Config replaces the Java EE dependencies, every class still using `javax.ejb`, `javax.jms` and the like stops compiling until its own phase migrates it. A full `mvn compile` therefore fails after every phase except the last, and most of those errors are not the current phase's to fix.
