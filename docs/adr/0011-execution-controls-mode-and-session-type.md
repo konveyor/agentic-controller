@@ -4,7 +4,7 @@ title: "Execution Controls and Mode on CRDs"
 description: "Defines runtime-agnostic execution limits and supervision mode on CRDs, with enforcement and translation in the harness."
 status: proposed
 date: "2026-08-05"
-last_updated: "2026-11-04"
+last_updated: "2026-12-08"
 authors:
   - "David Zager"
 last_reviewed: "2026-08-31"
@@ -33,6 +33,16 @@ covers. The statements below that the controller "does not interpret"
 the blob remain as decision history — they still hold for everything
 else in it, the per-command verification evidence included, which stays
 opaque and is served to platform-specific UIs verbatim.
+
+**Update (2026-12-08):** The one-shot handoff prompt is no longer sent only
+when a limit is reached. When an attached viewer cancels the run, the
+harness sends a handoff prompt worded for a cancel (a person stopped the
+run) before it finalizes, so the agent can commit its work: the harness
+only pushes commits the agent made, and a cancel otherwise strands
+uncommitted edits (#383). The outcome is unchanged — a cancelled run still
+exits 1 — and the tee still relays a viewer's `session/cancel` during the
+handoff, so a second cancel stops it. `HARNESS_HITL_CANCEL_HANDOFF=off`
+restores finalizing straight after the cancel.
 
 ## Context
 
