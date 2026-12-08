@@ -167,8 +167,7 @@ func (r RunRef) Dir() string {
 }
 
 // RootDir is the reserved top-level directory every recording lives
-// under. On the Hub sink it is the prefix contract Hub's own janitor must
-// treat as not its own (ADR 0024 §8).
+// under. On the Hub sink it starts every recording bucket's name.
 const RootDir = "agentruns"
 
 // uidLen is the length of a Kubernetes UID (an RFC 4122 UUID).

@@ -14,28 +14,28 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package hub implements the recording sink over Konveyor Hub's file API
+// Package hub implements the recording sink over Konveyor Hub buckets
 // (ADR 0024 §5), the primary integration.
 //
-// Each stream is one Hub file, named by its place in the artifact layout
-// (agentruns/<namespace>/<name>-<uid>/transcript.jsonl) and appended to
-// with PATCH /files/{id} — the filesystem append the ADR expects of Hub.
-// Hub reserves the agentruns/ names: its file reaper does not treat them
-// as orphans, and the controller deletes them when they expire.
+// Each recording is one Hub bucket, named by the run's directory in the
+// artifact layout (agentruns/<namespace>/<name>-<uid>/). Its streams are
+// files in the bucket, appended to with PATCH /buckets/{id}/{stream}, and
+// meta.json is replaced with PUT. Nothing references the bucket, so it is
+// an orphan to Hub: it is created with an expiration past the recording's
+// own expiry, Hub's reaper keeps it until then, and the controller's
+// reaper — the deletion authority — removes it first, when it is due.
 //
-// Hub files are addressed by ID, not name, and a name is not unique, so
-// the sink resolves names by listing (GET /files?filter=name~'<dir>*')
-// and resolves duplicates deterministically:
+// Bucket names are not unique, so the sink resolves a name by listing
+// (GET /buckets?filter=name='<dir>') and takes the lowest ID. A bucket is
+// created once; a duplicate can only come from a create whose response
+// was lost, and it stays empty because every writer resolves the same way.
+// Delete removes every bucket of the name.
 //
-//   - A stream is the lowest-ID file of its name. Streams are created
-//     once; a duplicate can only come from a create whose response was
-//     lost, and it stays empty because every writer resolves the same way.
-//   - meta.json is the highest-ID file of its name. It is replaced by
-//     creating a new file and then deleting the older ones, so a reader
-//     always finds a whole meta.json — the newest that became durable.
+// Hub replaces a file in place (truncate, then write), so a meta.json read
+// can race a replacement and see a partial document: Meta retries that.
 //
-// Requires Hub with POST /files/{name...} accepting slashes, the
-// GET /files name filter, and the agentruns/ reaper exemption.
+// Requires Hub with named, expiring buckets (tackle2-hub#1193) and bucket
+// content append (tackle2-hub#1194).
 package hub
 
 import (
@@ -57,7 +57,7 @@ import (
 	"github.com/konveyor/agentic-controller/recording"
 )
 
-// Client is a minimal Hub file API client.
+// Client is a minimal Hub bucket API client.
 type Client struct {
 	// BaseURL is Hub's API root, e.g. http://tackle-hub.konveyor:8080.
 	BaseURL string
@@ -65,10 +65,11 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// File is a Hub file's identity.
-type File struct {
-	ID   uint   `json:"id"`
-	Name string `json:"name"`
+// Bucket is a Hub bucket's identity.
+type Bucket struct {
+	ID         uint       `json:"id,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	Expiration *time.Time `json:"expiration,omitempty"`
 }
 
 // fileField is the multipart field Hub reads an upload from.
@@ -139,73 +140,87 @@ func multipartBody(name string, data []byte) (io.Reader, string, error) {
 	return &buf, mw.FormDataContentType(), nil
 }
 
-// List returns the files whose name starts with prefix. The server-side
+// List returns the buckets whose name starts with prefix. The server-side
 // filter narrows the listing; the prefix is re-checked here, since LIKE
 // matching is looser than a prefix.
-func (c *Client) List(ctx context.Context, prefix string) ([]File, error) {
+func (c *Client) List(ctx context.Context, prefix string) ([]Bucket, error) {
 	q := url.Values{"filter": {fmt.Sprintf("name~'%s*'", prefix)}}
-	resp, err := c.do(ctx, http.MethodGet, "/files?"+q.Encode(), nil, "", "application/json")
+	resp, err := c.do(ctx, http.MethodGet, "/buckets?"+q.Encode(), nil, "", "application/json")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var all []File
+	var all []Bucket
 	if err := json.NewDecoder(resp.Body).Decode(&all); err != nil {
-		return nil, fmt.Errorf("decode hub file list: %w", err)
+		return nil, fmt.Errorf("decode hub bucket list: %w", err)
 	}
 	out := all[:0]
-	for _, f := range all {
-		if strings.HasPrefix(f.Name, prefix) {
-			out = append(out, f)
+	for _, b := range all {
+		if strings.HasPrefix(b.Name, prefix) {
+			out = append(out, b)
 		}
 	}
 	return out, nil
 }
 
-// Create creates a file named name holding data.
-func (c *Client) Create(ctx context.Context, name string, data []byte) (File, error) {
-	body, ct, err := multipartBody(lastSegment(name), data)
+// Create creates a named bucket that Hub keeps, unreferenced, until
+// expiration.
+func (c *Client) Create(ctx context.Context, name string, expiration time.Time) (Bucket, error) {
+	data, err := json.Marshal(Bucket{Name: name, Expiration: &expiration})
 	if err != nil {
-		return File{}, err
+		return Bucket{}, err
 	}
-	resp, err := c.do(ctx, http.MethodPost, "/files/"+escapePath(name), body, ct, "application/json")
+	resp, err := c.do(ctx, http.MethodPost, "/buckets", bytes.NewReader(data), "application/json", "application/json")
 	if err != nil {
-		return File{}, err
+		return Bucket{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var f File
-	if err := json.NewDecoder(resp.Body).Decode(&f); err != nil {
-		return File{}, fmt.Errorf("decode hub file: %w", err)
+	var b Bucket
+	if err := json.NewDecoder(resp.Body).Decode(&b); err != nil {
+		return Bucket{}, fmt.Errorf("decode hub bucket: %w", err)
 	}
-	return f, nil
+	return b, nil
 }
 
-// Append appends data to file id.
-func (c *Client) Append(ctx context.Context, id uint, data []byte) error {
-	body, ct, err := multipartBody("chunk", data)
+func contentPath(id uint, file string) string {
+	return "/buckets/" + strconv.FormatUint(uint64(id), 10) + "/" + url.PathEscape(file)
+}
+
+// Append appends data to a file in bucket id, creating it as needed.
+func (c *Client) Append(ctx context.Context, id uint, file string, data []byte) error {
+	return c.upload(ctx, http.MethodPatch, id, file, data)
+}
+
+// Put replaces a file in bucket id.
+func (c *Client) Put(ctx context.Context, id uint, file string, data []byte) error {
+	return c.upload(ctx, http.MethodPut, id, file, data)
+}
+
+func (c *Client) upload(ctx context.Context, method string, id uint, file string, data []byte) error {
+	body, ct, err := multipartBody(file, data)
 	if err != nil {
 		return err
 	}
-	resp, err := c.do(ctx, http.MethodPatch, "/files/"+strconv.FormatUint(uint64(id), 10), body, ct, "")
+	resp, err := c.do(ctx, method, contentPath(id, file), body, ct, "")
 	if err != nil {
 		return err
 	}
 	return resp.Body.Close()
 }
 
-// Get streams file id's content.
-func (c *Client) Get(ctx context.Context, id uint) (io.ReadCloser, error) {
-	path := "/files/" + strconv.FormatUint(uint64(id), 10)
-	resp, err := c.do(ctx, http.MethodGet, path, nil, "", "application/octet-stream")
+// Get streams a file in bucket id.
+func (c *Client) Get(ctx context.Context, id uint, file string) (io.ReadCloser, error) {
+	resp, err := c.do(ctx, http.MethodGet, contentPath(id, file), nil, "", "application/octet-stream")
 	if err != nil {
 		return nil, err
 	}
 	return resp.Body, nil
 }
 
-// Delete deletes file id; a file already gone is not an error.
+// Delete deletes bucket id and its content; a bucket already gone is not
+// an error.
 func (c *Client) Delete(ctx context.Context, id uint) error {
-	resp, err := c.do(ctx, http.MethodDelete, "/files/"+strconv.FormatUint(uint64(id), 10), nil, "", "")
+	resp, err := c.do(ctx, http.MethodDelete, "/buckets/"+strconv.FormatUint(uint64(id), 10), nil, "", "")
 	if errors.Is(err, recording.ErrNotFound) {
 		return nil
 	}
@@ -215,30 +230,31 @@ func (c *Client) Delete(ctx context.Context, id uint) error {
 	return resp.Body.Close()
 }
 
-func escapePath(name string) string {
-	parts := strings.Split(name, "/")
-	for i, p := range parts {
-		parts[i] = url.PathEscape(p)
-	}
-	return strings.Join(parts, "/")
-}
+// RunHorizon bounds how long a run records. A recording's bucket expires
+// in Hub no sooner than RunHorizon plus the recording's TTL after it is
+// created, so Hub never reaps a recording before the controller would.
+// A run's Hub token lives 24h, which already caps how long it can write.
+const RunHorizon = 48 * time.Hour
 
-func lastSegment(name string) string {
-	if i := strings.LastIndex(name, "/"); i >= 0 {
-		return name[i+1:]
-	}
-	return name
-}
+// DefaultTTL is the TTL a bucket's expiration assumes when it is created
+// before the recording's meta.json says otherwise.
+const DefaultTTL = 30 * 24 * time.Hour
 
 // Sink is the Hub recording sink.
 type Sink struct {
-	c *Client
+	c   *Client
+	now func() time.Time
+
+	mu      sync.Mutex
+	buckets map[recording.RunRef]uint
 }
 
 var _ recording.ReadWriteSink = (*Sink)(nil)
 
 // New returns a sink over a Hub client.
-func New(c *Client) *Sink { return &Sink{c: c} }
+func New(c *Client) *Sink {
+	return &Sink{c: c, now: time.Now, buckets: map[recording.RunRef]uint{}}
+}
 
 // NewFromConfig returns a sink for a configured Hub.
 func NewFromConfig(cfg recording.HubConfig) (*Sink, error) {
@@ -248,38 +264,77 @@ func NewFromConfig(cfg recording.HubConfig) (*Sink, error) {
 	return New(&Client{BaseURL: cfg.URL, Token: cfg.Token, HTTP: &http.Client{Timeout: 5 * time.Minute}}), nil
 }
 
-// runFiles lists a run's files, grouped by name in ascending ID order.
-func (s *Sink) runFiles(ctx context.Context, run recording.RunRef) (map[string][]uint, error) {
-	files, err := s.c.List(ctx, run.Dir())
+// bucketName is the Hub bucket name of a run's recording.
+func bucketName(run recording.RunRef) string {
+	return strings.TrimSuffix(run.Dir(), "/")
+}
+
+// runBuckets lists every bucket of a run's name, in ascending ID order.
+func (s *Sink) runBuckets(ctx context.Context, run recording.RunRef) ([]uint, error) {
+	name := bucketName(run)
+	list, err := s.c.List(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]uint{}
-	for _, f := range files {
-		name := strings.TrimPrefix(f.Name, run.Dir())
-		out[name] = append(out[name], f.ID)
+	var ids []uint
+	for _, b := range list {
+		if b.Name == name {
+			ids = append(ids, b.ID)
+		}
 	}
-	for k := range out {
-		slices.Sort(out[k])
-	}
-	return out, nil
+	slices.Sort(ids)
+	return ids, nil
 }
 
-// streamFile resolves a stream to its file: the lowest ID of its name.
-func (s *Sink) streamFile(ctx context.Context, run recording.RunRef, stream string) (uint, bool, error) {
-	files, err := s.runFiles(ctx, run)
-	if err != nil {
+// bucket resolves a run's bucket: the lowest ID of its name.
+func (s *Sink) bucket(ctx context.Context, run recording.RunRef) (uint, bool, error) {
+	s.mu.Lock()
+	id, ok := s.buckets[run]
+	s.mu.Unlock()
+	if ok {
+		return id, true, nil
+	}
+	ids, err := s.runBuckets(ctx, run)
+	if err != nil || len(ids) == 0 {
 		return 0, false, err
 	}
-	ids := files[stream]
-	if len(ids) == 0 {
-		return 0, false, nil
-	}
+	s.mu.Lock()
+	s.buckets[run] = ids[0]
+	s.mu.Unlock()
 	return ids[0], true, nil
 }
 
-// Open implements recording.Sink. It creates the stream's file if it does
-// not exist yet and learns its current length.
+// ensureBucket resolves a run's bucket, creating it if it does not exist.
+// It is resolved by listing rather than from the create response: a
+// create whose response was lost may still have landed, and every writer
+// must settle on the same bucket.
+func (s *Sink) ensureBucket(ctx context.Context, run recording.RunRef, ttl time.Duration) (uint, error) {
+	id, ok, err := s.bucket(ctx, run)
+	if err != nil || ok {
+		return id, err
+	}
+	_, cerr := s.c.Create(ctx, bucketName(run), s.now().Add(RunHorizon+ttl))
+	if id, ok, err = s.bucket(ctx, run); err != nil {
+		return 0, err
+	}
+	if !ok {
+		if cerr == nil {
+			cerr = fmt.Errorf("created bucket %s but cannot find it", bucketName(run))
+		}
+		return 0, cerr
+	}
+	return id, nil
+}
+
+func (s *Sink) forget(run recording.RunRef) {
+	s.mu.Lock()
+	delete(s.buckets, run)
+	s.mu.Unlock()
+}
+
+// Open implements recording.Sink. It creates the run's bucket if it does
+// not exist yet and learns the stream's current length. The stream's file
+// is created by its first append.
 func (s *Sink) Open(ctx context.Context, run recording.RunRef, stream string) (recording.StreamWriter, error) {
 	if err := run.Validate(); err != nil {
 		return nil, err
@@ -287,26 +342,11 @@ func (s *Sink) Open(ctx context.Context, run recording.RunRef, stream string) (r
 	if !recording.ValidStream(stream) {
 		return nil, fmt.Errorf("unknown stream %q", stream)
 	}
-	id, ok, err := s.streamFile(ctx, run, stream)
+	id, err := s.ensureBucket(ctx, run, DefaultTTL)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		// Created, then resolved by listing rather than from the
-		// response: a create whose response was lost may still have
-		// landed, and every writer must settle on the same file.
-		_, cerr := s.c.Create(ctx, run.Dir()+stream, nil)
-		if id, ok, err = s.streamFile(ctx, run, stream); err != nil {
-			return nil, err
-		}
-		if !ok {
-			if cerr == nil {
-				cerr = fmt.Errorf("created %s but cannot find it", stream)
-			}
-			return nil, cerr
-		}
-	}
-	w := &writer{sink: s, id: id, unit: recording.StreamUnit(stream)}
+	w := &writer{sink: s, bucket: id, stream: stream, unit: recording.StreamUnit(stream)}
 	if err := w.resync(ctx); err != nil {
 		return nil, err
 	}
@@ -314,9 +354,10 @@ func (s *Sink) Open(ctx context.Context, run recording.RunRef, stream string) (r
 }
 
 type writer struct {
-	sink *Sink
-	id   uint
-	unit recording.Unit
+	sink   *Sink
+	bucket uint
+	stream string
+	unit   recording.Unit
 
 	mu     sync.Mutex
 	length int64
@@ -325,10 +366,15 @@ type writer struct {
 	dirty bool
 }
 
-// resync learns the file's durable length by reading it. Hub reports no
-// size, and this happens only on open and after a failed append.
+// resync learns the stream's durable length by reading it. Hub reports no
+// size, and this happens only on open and after a failed append. A stream
+// not yet written has no file, and length zero.
 func (w *writer) resync(ctx context.Context) error {
-	rc, err := w.sink.c.Get(ctx, w.id)
+	rc, err := w.sink.c.Get(ctx, w.bucket, w.stream)
+	if errors.Is(err, recording.ErrNotFound) {
+		w.length = 0
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -391,7 +437,7 @@ func (w *writer) Append(ctx context.Context, at int64, data []byte) (int64, erro
 		}
 		n = int64(bytes.Count(data, []byte{'\n'}))
 	}
-	if err := w.sink.c.Append(ctx, w.id, data); err != nil {
+	if err := w.sink.c.Append(ctx, w.bucket, w.stream, data); err != nil {
 		w.dirty = true
 		return at, err
 	}
@@ -401,9 +447,8 @@ func (w *writer) Append(ctx context.Context, at int64, data []byte) (int64, erro
 
 func (w *writer) Close() error { return nil }
 
-// WriteMeta implements recording.Sink: a new meta.json is created, then
-// the older ones are deleted. Readers take the newest, so the replacement
-// is atomic for them.
+// WriteMeta implements recording.Sink. Hub replaces the file in place, so
+// a concurrent reader may see it partly written; Meta retries that.
 func (s *Sink) WriteMeta(ctx context.Context, run recording.RunRef, meta recording.Meta) error {
 	if err := run.Validate(); err != nil {
 		return err
@@ -414,51 +459,52 @@ func (s *Sink) WriteMeta(ctx context.Context, run recording.RunRef, meta recordi
 	if err != nil {
 		return err
 	}
-	if _, err := s.c.Create(ctx, run.Dir()+recording.MetaFile, data); err != nil {
+	ttl := max(time.Duration(meta.TTLSeconds)*time.Second, DefaultTTL)
+	id, err := s.ensureBucket(ctx, run, ttl)
+	if err != nil {
 		return err
 	}
-	files, err := s.runFiles(ctx, run)
-	if err != nil {
-		return nil // the new meta.json is durable; stale ones go next time
-	}
-	ids := files[recording.MetaFile]
-	for _, id := range ids[:max(len(ids)-1, 0)] {
-		_ = s.c.Delete(ctx, id)
-	}
-	return nil
+	return s.c.Put(ctx, id, recording.MetaFile, data)
 }
 
 // metaAttempts bounds Meta's retries across a concurrent replacement.
 const metaAttempts = 4
 
-// Meta implements recording.Sink. A meta.json can be replaced between the
-// listing and the read; the file it resolved is then gone, but the
-// recording is not. That 404 is retried against a fresh listing and is
-// never reported as ErrNotFound — the reaper deletes recordings it is told
-// have no meta.json.
+// metaRetryDelay spaces Meta's retries.
+var metaRetryDelay = 100 * time.Millisecond
+
+// Meta implements recording.Sink. A read that races a replacement sees a
+// partial document; it is retried and never reported as ErrNotFound — the
+// reaper deletes recordings it is told have no meta.json.
 func (s *Sink) Meta(ctx context.Context, run recording.RunRef) (recording.Meta, error) {
+	id, ok, err := s.bucket(ctx, run)
+	if err != nil {
+		return recording.Meta{}, err
+	}
+	if !ok {
+		return recording.Meta{}, fmt.Errorf("%w: %s", recording.ErrNotFound, bucketName(run))
+	}
 	for attempt := 1; ; attempt++ {
-		files, err := s.runFiles(ctx, run)
-		if err != nil {
-			return recording.Meta{}, err
+		m, err := s.readMeta(ctx, id)
+		var syntax *json.SyntaxError
+		partial := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &syntax)
+		if !partial {
+			return m, err
 		}
-		ids := files[recording.MetaFile]
-		if len(ids) == 0 {
-			return recording.Meta{}, fmt.Errorf("%w: %s%s", recording.ErrNotFound, run.Dir(), recording.MetaFile)
+		if attempt == metaAttempts {
+			return recording.Meta{}, fmt.Errorf("%s%s kept changing while being read: %w",
+				run.Dir(), recording.MetaFile, err)
 		}
-		m, err := s.readMeta(ctx, ids[len(ids)-1])
-		if errors.Is(err, recording.ErrNotFound) {
-			if attempt < metaAttempts {
-				continue
-			}
-			return recording.Meta{}, fmt.Errorf("%s%s kept changing while being read", run.Dir(), recording.MetaFile)
+		select {
+		case <-ctx.Done():
+			return recording.Meta{}, ctx.Err()
+		case <-time.After(metaRetryDelay):
 		}
-		return m, err
 	}
 }
 
 func (s *Sink) readMeta(ctx context.Context, id uint) (recording.Meta, error) {
-	rc, err := s.c.Get(ctx, id)
+	rc, err := s.c.Get(ctx, id, recording.MetaFile)
 	if err != nil {
 		return recording.Meta{}, err
 	}
@@ -476,32 +522,19 @@ func (s *Sink) Finalize(ctx context.Context, run recording.RunRef, meta recordin
 	return s.WriteMeta(ctx, run, meta)
 }
 
-// Delete implements recording.Sink: every file but meta.json first,
-// meta.json last, so a partial delete stays discoverable and is retried
-// by the next reaper pass.
+// Delete implements recording.Sink: every bucket of the run's name goes,
+// meta.json with it.
 func (s *Sink) Delete(ctx context.Context, run recording.RunRef) error {
 	if err := run.Validate(); err != nil {
 		return err
 	}
-	files, err := s.runFiles(ctx, run)
+	ids, err := s.runBuckets(ctx, run)
 	if err != nil {
 		return err
 	}
+	s.forget(run)
 	var errs []error
-	for name, ids := range files {
-		if name == recording.MetaFile {
-			continue
-		}
-		for _, id := range ids {
-			if err := s.c.Delete(ctx, id); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	for _, id := range files[recording.MetaFile] {
+	for _, id := range ids {
 		if err := s.c.Delete(ctx, id); err != nil {
 			errs = append(errs, err)
 		}
@@ -511,18 +544,14 @@ func (s *Sink) Delete(ctx context.Context, run recording.RunRef) error {
 
 // List implements recording.Sink.
 func (s *Sink) List(ctx context.Context) ([]recording.RunRef, error) {
-	files, err := s.c.List(ctx, recording.RootDir+"/")
+	list, err := s.c.List(ctx, recording.RootDir+"/")
 	if err != nil {
 		return nil, err
 	}
 	seen := map[recording.RunRef]bool{}
 	var out []recording.RunRef
-	for _, f := range files {
-		i := strings.LastIndex(f.Name, "/")
-		if i < 0 {
-			continue
-		}
-		ref, ok := recording.ParseDir(f.Name[:i+1])
+	for _, b := range list {
+		ref, ok := recording.ParseDir(b.Name)
 		if !ok || seen[ref] {
 			continue
 		}
@@ -539,14 +568,14 @@ func (s *Sink) ReadStream(
 	if !recording.ValidStream(stream) {
 		return nil, fmt.Errorf("unknown stream %q", stream)
 	}
-	id, ok, err := s.streamFile(ctx, run, stream)
+	id, ok, err := s.bucket(ctx, run)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: %s%s", recording.ErrNotFound, run.Dir(), stream)
+		return nil, fmt.Errorf("%w: %s", recording.ErrNotFound, bucketName(run))
 	}
-	rc, err := s.c.Get(ctx, id)
+	rc, err := s.c.Get(ctx, id, stream)
 	if err != nil {
 		return nil, err
 	}

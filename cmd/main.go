@@ -121,12 +121,12 @@ func main() {
 			"regardless. A run's own spec.startupDeadlineSeconds overrides this.")
 	flag.StringVar(&recordingSink, "recording-sink", "",
 		"Where AgentRun transcripts and logs are recorded (ADR 0024): \"hub\" for "+
-			"Konveyor Hub's file store, \"s3\" for an S3-compatible store, or empty to "+
+			"Konveyor Hub's bucket store, \"s3\" for an S3-compatible store, or empty to "+
 			"record nothing.")
 	flag.StringVar(&recordingSinkSecret, "recording-sink-secret", "",
 		"Secret holding the sink's endpoint and credentials, as <name> in the "+
 			"controller's namespace or <namespace>/<name>. hub: endpoint (Hub's URL), "+
-			"token (for Hub's agentic.controller service account), and optionally writerToken for runs Hub did "+
+			"token (Hub buckets get/post/put/patch/delete), and optionally writerToken for runs Hub did "+
 			"not create. s3: endpoint, bucket, region, prefix, insecure, accessKeyID, "+
 			"secretAccessKey, and optionally writerAccessKeyID/writerSecretAccessKey, a "+
 			"narrower credential handed to runs.")

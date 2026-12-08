@@ -245,7 +245,7 @@ either without the other.
 
 **Recording** — The durable copy of one AgentRun's transcript (the ACP
 frames, redacted), its agent container log, and its skill-loader log. It
-is written by the harness to the install's sink (Konveyor Hub's file
+is written by the harness to the install's sink (Konveyor Hub's bucket
 store, or an S3-compatible store) under
 `agentruns/<namespace>/<name>-<uid>/` and outlives the run until its
 own TTL. A recording is never silently partial: it ends `complete`,

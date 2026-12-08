@@ -32,9 +32,10 @@ const (
 	SinkNone SinkType = ""
 	// SinkS3: an S3-compatible object store.
 	SinkS3 SinkType = "s3"
-	// SinkHub: Konveyor Hub's file store, the primary integration (ADR
-	// 0024 §5). Each stream is a Hub file named under agentruns/, which
-	// Hub reserves for these recordings and does not reap.
+	// SinkHub: Konveyor Hub's bucket store, the primary integration (ADR
+	// 0024 §5). Each recording is a Hub bucket named after its directory
+	// under agentruns/, kept by Hub until an expiration past the
+	// recording's own.
 	SinkHub SinkType = "hub"
 )
 
@@ -97,10 +98,10 @@ const (
 	SecretKeyWriterAccessKeyID     = "writerAccessKeyID"
 	SecretKeyWriterSecretAccessKey = "writerSecretAccessKey"
 
-	// SecretKeyToken is the controller's Hub token (Hub sink): a token for
-	// Hub's agentic.controller service account, whose role grants files
-	// get, post, patch and delete — to read, salvage into and delete
-	// recordings. An admin mints it with POST /serviceaccounts/11/tokens. SecretKeyWriterToken is an optional token handed to runs
+	// SecretKeyToken is the controller's Hub token (Hub sink): a token
+	// whose scopes grant buckets get, post, put, patch and delete — to
+	// list, read, salvage into and delete recordings.
+	// SecretKeyWriterToken is an optional token handed to runs
 	// that Hub did not create and so carry no HUB_TOKEN of their own; the
 	// controller's own token is never handed to a run.
 	SecretKeyToken       = "token"
@@ -129,9 +130,9 @@ func (c HubConfig) Validate() error {
 func HubConfigFromSecret(data map[string][]byte, writer bool) (HubConfig, error) {
 	get := func(k string) string { return strings.TrimSpace(string(data[k])) }
 	if get(SecretKeyPrefix) != "" {
-		// Hub exempts exactly agentruns/ from its file reaper; a prefix
-		// would put recordings where Hub reaps them as orphans.
-		return HubConfig{}, fmt.Errorf("hub sink: %s is not supported; Hub reserves %s/", SecretKeyPrefix, RootDir)
+		// Recordings are found by their bucket names, which start with
+		// agentruns/; a prefix would hide them from the reaper.
+		return HubConfig{}, fmt.Errorf("hub sink: %s is not supported; recordings live under %s/", SecretKeyPrefix, RootDir)
 	}
 	c := HubConfig{URL: strings.TrimRight(get(SecretKeyEndpoint), "/"), Token: get(SecretKeyToken)}
 	if writer {
