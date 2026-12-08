@@ -129,6 +129,11 @@ const (
 	gitAuthorNameEnv  = "KONVEYOR_GIT_AUTHOR_NAME"
 	gitAuthorEmailEnv = "KONVEYOR_GIT_AUTHOR_EMAIL"
 
+	// acpSecretKeyEnv carries the ACP secret key from the run's <run>-acp-key
+	// Secret. It is controller-managed like the git identity: a user copy in
+	// run.Spec.Env is dropped.
+	acpSecretKeyEnv = "KONVEYOR_ACP_SECRET_KEY"
+
 	// sandboxConditionFinished is the Sandbox condition type that reports the
 	// run has reached a terminal state (Succeeded or Failed).
 	sandboxConditionFinished = "Finished"
@@ -1040,7 +1045,7 @@ func (r *AgentRunReconciler) buildEnvVars(
 	// ACP secret key. The harness maps this to the runtime-specific
 	// env var (e.g. GOOSE_SERVER__SECRET_KEY for Goose).
 	env = append(env, corev1.EnvVar{
-		Name: "KONVEYOR_ACP_SECRET_KEY",
+		Name: acpSecretKeyEnv,
 		ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: acpSecretName},
@@ -1134,14 +1139,30 @@ func (r *AgentRunReconciler) buildEnvVars(
 	}
 
 	// Pass through user-specified env vars, but never let them override the
-	// controller-managed git commit identity. A raw KONVEYOR_GIT_AUTHOR_*
+	// controller-managed git commit identity or the ACP secret key. A user
+	// ACP key would make the harness listen with a key that
+	// status.secretKeyRef does not point at, so the hub's ACP proxy would
+	// dial with the wrong X-Secret-Key. A raw KONVEYOR_GIT_AUTHOR_*
 	// in run.Spec.Env would otherwise win by last-key-wins and bypass
 	// GitConfig's validation, forging authorship or leaving a half-set
 	// identity (one field user-supplied, the other the harness default).
+	//
+	// The Sandbox CRD rejects duplicate env names, so a user entry that
+	// shares a name with one set above replaces it in place, and a later
+	// user entry replaces an earlier one.
+	index := make(map[string]int, len(env))
+	for i, e := range env {
+		index[e.Name] = i
+	}
 	for _, e := range run.Spec.Env {
-		if e.Name == gitAuthorNameEnv || e.Name == gitAuthorEmailEnv {
+		if e.Name == gitAuthorNameEnv || e.Name == gitAuthorEmailEnv || e.Name == acpSecretKeyEnv {
 			continue
 		}
+		if i, ok := index[e.Name]; ok {
+			env[i] = e
+			continue
+		}
+		index[e.Name] = len(env)
 		env = append(env, e)
 	}
 
