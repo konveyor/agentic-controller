@@ -85,6 +85,14 @@ type Config struct {
 	// A second cancel during the handoff stops it. Default on;
 	// HARNESS_HITL_CANCEL_HANDOFF=off finalizes straight after the cancel.
 	HITLCancelHandoff bool
+	// GatewayTier is the run's Gateway tier (KONVEYOR_GATEWAY_TIER, e.g.
+	// "efficient" or "premium"; ADR 0014). Empty when the Gateway names none.
+	GatewayTier string
+	// Supervisor: watch the primary prompt's tool calls for loops, steer
+	// the agent once per pattern, and stop the turn (then the handoff) if
+	// it keeps going (internal/supervisor, #383). On for the efficient
+	// tier; HARNESS_SUPERVISOR=on|off overrides either way.
+	Supervisor bool
 	// HITLAsk: the agent gets an ask_user tool (the harness's own stdio
 	// MCP server) whose questions reach attached viewers as
 	// elicitation/create asks and block the turn until answered; with
@@ -254,6 +262,9 @@ func LoadFromEnv() (*Config, error) {
 	cfg.ACPTee = !envSwitchedOff("HARNESS_ACP_TEE")
 	cfg.HITLSteer = !envSwitchedOff("HARNESS_HITL_STEER")
 	cfg.HITLCancelHandoff = !envSwitchedOff("HARNESS_HITL_CANCEL_HANDOFF")
+	cfg.GatewayTier = strings.TrimSpace(os.Getenv("KONVEYOR_GATEWAY_TIER"))
+	cfg.Supervisor = (strings.EqualFold(cfg.GatewayTier, "efficient") || envSwitchedOn("HARNESS_SUPERVISOR")) &&
+		!envSwitchedOff("HARNESS_SUPERVISOR")
 	// ask_user is the exception: it is the one HITL feature that can FAIL
 	// a run (an unanswered question, ADR 0017), so it is opt-in.
 	cfg.HITLAsk = (cfg.Params.Execution.AskUser || envSwitchedOn("HARNESS_HITL_ASK")) &&

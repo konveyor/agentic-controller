@@ -29,6 +29,7 @@ import (
 	"github.com/konveyor/migration-harness/internal/params"
 	"github.com/konveyor/migration-harness/internal/prompt"
 	"github.com/konveyor/migration-harness/internal/proxy"
+	"github.com/konveyor/migration-harness/internal/supervisor"
 	"github.com/konveyor/migration-harness/internal/tee"
 	"github.com/konveyor/migration-harness/internal/watcher"
 )
@@ -562,6 +563,36 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 			emitPlan("completed", "in_progress", "pending")
 		}
 	})
+	// The supervisor (#383): on efficient-tier models, watch the primary
+	// prompt's tool calls for loops. Each pattern is steered once; if the
+	// agent keeps going, the turn is stopped and the handoff below
+	// commits the work. It ignores the handoff prompt's own calls.
+	var primaryDone atomic.Bool
+	if cfg.Supervisor {
+		sup := supervisor.New()
+		logging.Info("supervisor on (gateway tier %q): watching tool calls for loops", cfg.GatewayTier)
+		session.SetToolCallHandler(func(tc acp.ToolCall) {
+			if primaryDone.Load() {
+				return
+			}
+			switch d := sup.Observe(tc.Title, tc.RawInput); d.Kind {
+			case supervisor.Steer:
+				logging.Warn("supervisor (%s): steering — %s", d.Rule, d.Message)
+				emitNotice("supervisor (%s): %s", d.Rule, d.Message)
+				// Steer waits for the runtime's answer; the handler runs
+				// on SendPrompt's goroutine, which must keep reading.
+				go func() {
+					if err := session.Steer(ctx, "Supervisor: "+d.Message); err != nil {
+						logging.Warn("supervisor steer: %s", red.redact(err.Error()))
+					}
+				}()
+			case supervisor.Stop:
+				logging.Warn("supervisor (%s): stopping the turn — %s", d.Rule, d.Message)
+				emitNotice("supervisor stopped the run (%s): %s", d.Rule, d.Message)
+				session.StopTurn(d.Message)
+			}
+		})
+	}
 	// Sent-at is the floor on the search of goose's stdio for the reason a
 	// failed call does not carry (#323): an error goose logged before this
 	// prompt belongs to something else.
@@ -573,6 +604,7 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// near to be about it. Taken before anything else runs, so the
 	// measurement is of the call and not of the work below it.
 	promptReturnedAt := time.Now()
+	primaryDone.Store(true)
 	if primaryResult != nil {
 		turnBase = primaryResult.TurnsUsed
 		turnsSeen.Store(int64(turnBase))
@@ -596,11 +628,17 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// session/cancel), so check it before the viewer-cancel case and give it
 	// its own message rather than blaming a viewer.
 	hitlUnanswered := session.HITLGateUnanswered()
+	// The supervisor's stop also surfaces as stopReason=cancelled; it is
+	// the harness's own decision, not a viewer's.
+	supervisorStop := session.StoppedBy()
 	viewerCancelled := err == nil && primaryResult != nil &&
-		primaryResult.StopReason == "cancelled" && !primaryResult.CostLimitReached && !hitlUnanswered
+		primaryResult.StopReason == "cancelled" && !primaryResult.CostLimitReached && !hitlUnanswered &&
+		supervisorStop == ""
 	switch {
 	case hitlUnanswered:
 		logging.Err("run stopped: an ask_user question went unanswered (HITL gate, fail-closed)")
+	case supervisorStop != "":
+		logging.Warn("run stopped by the supervisor: %s", supervisorStop)
 	case viewerCancelled:
 		logging.Warn("run cancelled by an attached viewer")
 	}
@@ -635,10 +673,13 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// fails. The tee still relays a viewer's session/cancel during the
 	// handoff, so a second cancel stops it.
 	var handoffResult *acp.PromptResult
-	if handoffText, ok := handoffPrompt(stageOutcome, viewerCancelled, cfg.HITLCancelHandoff); ok {
-		if stageOutcome == outcomeLimitReached {
+	if handoffText, ok := handoffPrompt(stageOutcome, viewerCancelled, supervisorStop, cfg.HITLCancelHandoff); ok {
+		switch {
+		case stageOutcome == outcomeLimitReached:
 			logging.Warn("execution limit reached (%s) — sending handoff prompt", limit)
-		} else {
+		case supervisorStop != "":
+			logging.Warn("sending handoff prompt so the agent can commit its work before the supervisor's stop")
+		default:
 			logging.Warn("sending handoff prompt so the agent can commit its work (cancel again to stop it; HARNESS_HITL_CANCEL_HANDOFF=off to skip)")
 			emitNotice("run cancelled by viewer — asking the agent to write a handoff and commit its work; cancel again to stop it now")
 		}
@@ -894,6 +935,10 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 			emitOutcome("run stopped — an ask_user question went unanswered (no human to decide); partial work pushed to branch %s", creds.Branch)
 		case hitlUnanswered:
 			emitOutcome("run stopped — an ask_user question went unanswered (no human to decide); no commits to push")
+		case supervisorStop != "" && pushed:
+			emitOutcome("run stopped by the supervisor (%s) — partial work pushed to branch %s", supervisorStop, creds.Branch)
+		case supervisorStop != "":
+			emitOutcome("run stopped by the supervisor (%s) — no commits to push", supervisorStop)
 		case viewerCancelled && pushed:
 			emitOutcome("run cancelled by viewer — partial work pushed to branch %s", creds.Branch)
 		case viewerCancelled:

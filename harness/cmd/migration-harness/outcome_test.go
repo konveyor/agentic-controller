@@ -212,20 +212,27 @@ func TestHandoffPrompt(t *testing.T) {
 		name            string
 		outcome         outcome
 		viewerCancelled bool
+		supervisorStop  string
 		cancelHandoff   bool
 		want            string
 	}{
-		{"limit reached", outcomeLimitReached, false, true, handoffPromptText},
-		{"limit reached, cancel handoff off", outcomeLimitReached, false, false, handoffPromptText},
-		{"viewer cancelled", outcomeFailed, true, true, cancelHandoffPromptText},
-		{"viewer cancelled, cancel handoff off", outcomeFailed, true, false, ""},
-		{"failed", outcomeFailed, false, true, ""},
-		{"succeeded", outcomeSucceeded, false, true, ""},
-		{"refused", outcomeRefused, false, true, ""},
+		{"limit reached", outcomeLimitReached, false, "", true, handoffPromptText},
+		{"limit reached, cancel handoff off", outcomeLimitReached, false, "", false, handoffPromptText},
+		{"viewer cancelled", outcomeFailed, true, "", true, cancelHandoffPromptText},
+		{"viewer cancelled, cancel handoff off", outcomeFailed, true, "", false, ""},
+		{"supervisor stopped", outcomeFailed, false, "read a.json 12 times", true,
+			fmt.Sprintf(supervisorHandoffPromptFormat, "read a.json 12 times")},
+		// The switch is about a person's cancel; a supervisor stop without
+		// a handoff would throw the work away.
+		{"supervisor stopped, cancel handoff off", outcomeFailed, false, "x", false,
+			fmt.Sprintf(supervisorHandoffPromptFormat, "x")},
+		{"failed", outcomeFailed, false, "", true, ""},
+		{"succeeded", outcomeSucceeded, false, "", true, ""},
+		{"refused", outcomeRefused, false, "", true, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := handoffPrompt(tt.outcome, tt.viewerCancelled, tt.cancelHandoff)
+			got, ok := handoffPrompt(tt.outcome, tt.viewerCancelled, tt.supervisorStop, tt.cancelHandoff)
 			if got != tt.want || ok != (tt.want != "") {
 				t.Errorf("handoffPrompt() = %.40q, %v; want %.40q, %v", got, ok, tt.want, tt.want != "")
 			}

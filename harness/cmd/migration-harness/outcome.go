@@ -121,14 +121,25 @@ const handoffPromptText = "You have reached your execution limit and must stop w
 // who stopped the run so the agent does not report a limit it never hit.
 const cancelHandoffPromptText = "A person watching this run has stopped it, so you must stop working on the original task now, regardless of what remains incomplete. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed and what remains, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
 
+// supervisorHandoffPromptFormat is sent once when the harness's
+// supervisor stopped the turn because the agent kept repeating itself
+// (#383); %s is the supervisor's reason. Besides the usual handoff it
+// asks what the agent was trying, so the next run does not start the
+// same loop.
+const supervisorHandoffPromptFormat = "The harness stopped this run because it was repeating actions without progress (%s), so you must stop working on the original task now, regardless of what remains incomplete. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed, what remains, and what you were trying when you were stopped and why it was not working, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
+
 // handoffPrompt picks the one-shot wind-down prompt a stopped turn
-// gets, if any: the limit handoff (ADR 0011), or the cancel handoff
-// when a viewer stopped the run and cancelHandoff is on. A turn that
-// succeeded, failed, or stopped on an unanswered question gets none.
-func handoffPrompt(o outcome, viewerCancelled, cancelHandoff bool) (string, bool) {
+// gets, if any: the limit handoff (ADR 0011); the supervisor handoff
+// when the harness's supervisor stopped the turn (supervisorStop is its
+// reason); or the cancel handoff when a viewer stopped the run and
+// cancelHandoff is on. A turn that succeeded, failed, or stopped on an
+// unanswered question gets none.
+func handoffPrompt(o outcome, viewerCancelled bool, supervisorStop string, cancelHandoff bool) (string, bool) {
 	switch {
 	case o == outcomeLimitReached:
 		return handoffPromptText, true
+	case supervisorStop != "":
+		return fmt.Sprintf(supervisorHandoffPromptFormat, supervisorStop), true
 	case viewerCancelled && cancelHandoff:
 		return cancelHandoffPromptText, true
 	default:

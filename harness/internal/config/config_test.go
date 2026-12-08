@@ -37,6 +37,8 @@ func clearKonveyorEnv(t *testing.T) {
 		"HARNESS_ACP_TEE",
 		"HARNESS_HITL_STEER",
 		"HARNESS_HITL_CANCEL_HANDOFF",
+		"KONVEYOR_GATEWAY_TIER",
+		"HARNESS_SUPERVISOR",
 		"HARNESS_HITL_ASK",
 		"HARNESS_HITL_TIMEOUT_SECONDS",
 		"HARNESS_GIT_WRITE_CHECK",
@@ -545,6 +547,36 @@ func TestHITLTimeoutClampedAndSteerSwitch(t *testing.T) {
 	}
 	if cfg.HITLSteer {
 		t.Error("HARNESS_HITL_STEER=OFF (padded, uppercase) should disable steering")
+	}
+}
+
+// The supervisor is on for the efficient tier only, and the switch
+// overrides the tier either way.
+func TestSupervisorFollowsTier(t *testing.T) {
+	cases := []struct {
+		tier, sw string
+		want     bool
+	}{
+		{"", "", false},
+		{"premium", "", false},
+		{"efficient", "", true},
+		{" Efficient ", "", true},
+		{"efficient", "off", false},
+		{"premium", "on", true},
+		{"", "on", true},
+	}
+	for _, tc := range cases {
+		clearKonveyorEnv(t)
+		setRequiredEnv(t)
+		t.Setenv("KONVEYOR_GATEWAY_TIER", tc.tier)
+		t.Setenv("HARNESS_SUPERVISOR", tc.sw)
+		cfg, err := LoadFromEnv()
+		if err != nil {
+			t.Fatalf("LoadFromEnv: %v", err)
+		}
+		if cfg.Supervisor != tc.want {
+			t.Errorf("tier %q, HARNESS_SUPERVISOR=%q: Supervisor = %v, want %v", tc.tier, tc.sw, cfg.Supervisor, tc.want)
+		}
 	}
 }
 
