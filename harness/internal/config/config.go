@@ -79,11 +79,13 @@ type Config struct {
 	// the run session are relayed onto the run connection (default on;
 	// HARNESS_HITL_STEER=off makes the run stream watch-only).
 	HITLSteer bool
-	// HITLCancelHandoff: when an attached viewer cancels the run, the
-	// agent gets the one-shot handoff prompt (write .konveyor/handoff.md,
-	// commit its work) before the stage finalizes, as on a limit (#383).
-	// A second cancel during the handoff stops it. Default on;
-	// HARNESS_HITL_CANCEL_HANDOFF=off finalizes straight after the cancel.
+	// HITLCancelHandoff: when an attached viewer cancels the run, or the
+	// HITL gate stops it on an unanswered ask_user question, the agent
+	// gets the one-shot handoff prompt (write .konveyor/handoff.md, commit
+	// its work; for a question, record it as open) before the stage
+	// finalizes, as on a limit (#383). The outcome does not change. A
+	// second cancel during the handoff stops it. Default on;
+	// HARNESS_HITL_CANCEL_HANDOFF=off finalizes straight after the stop.
 	HITLCancelHandoff bool
 	// GatewayTier is the run's Gateway tier (KONVEYOR_GATEWAY_TIER, e.g.
 	// "efficient" or "premium"; ADR 0014). Empty when the Gateway names none.

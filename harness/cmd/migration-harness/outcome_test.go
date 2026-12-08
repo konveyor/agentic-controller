@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/konveyor/migration-harness/internal/git"
+	"github.com/konveyor/migration-harness/internal/supervisor"
 
 	"github.com/konveyor/migration-harness/internal/acp"
 )
@@ -209,34 +210,67 @@ func TestClassifyOutcome(t *testing.T) {
 
 func TestHandoffPrompt(t *testing.T) {
 	tests := []struct {
-		name            string
-		outcome         outcome
-		viewerCancelled bool
-		supervisorStop  string
-		cancelHandoff   bool
-		want            string
+		name        string
+		outcome     outcome
+		cause       stopCause
+		reason      string
+		hitlHandoff bool
+		want        string
 	}{
-		{"limit reached", outcomeLimitReached, false, "", true, handoffPromptText},
-		{"limit reached, cancel handoff off", outcomeLimitReached, false, "", false, handoffPromptText},
-		{"viewer cancelled", outcomeFailed, true, "", true, cancelHandoffPromptText},
-		{"viewer cancelled, cancel handoff off", outcomeFailed, true, "", false, ""},
-		{"supervisor stopped", outcomeFailed, false, "read a.json 12 times", true,
+		{"limit reached", outcomeLimitReached, stopNone, "", true, handoffPromptText},
+		{"limit reached, HITL handoff off", outcomeLimitReached, stopNone, "", false, handoffPromptText},
+		{"viewer cancelled", outcomeFailed, stopViewer, "", true, cancelHandoffPromptText},
+		{"viewer cancelled, HITL handoff off", outcomeFailed, stopViewer, "", false, ""},
+		{"question unanswered", outcomeFailed, stopUnanswered, "", true, unansweredHandoffPromptText},
+		{"question unanswered, HITL handoff off", outcomeFailed, stopUnanswered, "", false, ""},
+		{"supervisor stopped", outcomeFailed, stopSupervisor, "read a.json 12 times", true,
 			fmt.Sprintf(supervisorHandoffPromptFormat, "read a.json 12 times")},
-		// The switch is about a person's cancel; a supervisor stop without
-		// a handoff would throw the work away.
-		{"supervisor stopped, cancel handoff off", outcomeFailed, false, "x", false,
+		// The switch is about a human's stop; a supervisor stop without a
+		// handoff would throw the work away.
+		{"supervisor stopped, HITL handoff off", outcomeFailed, stopSupervisor, "x", false,
 			fmt.Sprintf(supervisorHandoffPromptFormat, "x")},
-		{"failed", outcomeFailed, false, "", true, ""},
-		{"succeeded", outcomeSucceeded, false, "", true, ""},
-		{"refused", outcomeRefused, false, "", true, ""},
+		{"failed", outcomeFailed, stopNone, "", true, ""},
+		{"succeeded", outcomeSucceeded, stopNone, "", true, ""},
+		{"refused", outcomeRefused, stopNone, "", true, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := handoffPrompt(tt.outcome, tt.viewerCancelled, tt.supervisorStop, tt.cancelHandoff)
+			got, ok := handoffPrompt(tt.outcome, tt.cause, tt.reason, tt.hitlHandoff)
 			if got != tt.want || ok != (tt.want != "") {
 				t.Errorf("handoffPrompt() = %.40q, %v; want %.40q, %v", got, ok, tt.want, tt.want != "")
 			}
 		})
+	}
+}
+
+// The unanswered-question handoff keeps the work, records the question as
+// open for a human to answer on the branch, and must not ask again.
+func TestUnansweredHandoffPromptText(t *testing.T) {
+	for _, want := range []string{".konveyor/handoff.md", "Open questions", "Do not call ask_user", "single commit"} {
+		if !strings.Contains(unansweredHandoffPromptText, want) {
+			t.Errorf("unansweredHandoffPromptText lacks %q", want)
+		}
+	}
+}
+
+// The check-in steer must read as a request to pause and check in (what
+// the ask_user guideline turns into a blocking question) and offer the
+// human the choices, for a steer and for a would-be stop alike.
+func TestCheckInSteer(t *testing.T) {
+	for _, d := range []supervisor.Decision{
+		{Kind: supervisor.Steer, Rule: "repeated-read", Message: "You have read a.json 6 times."},
+		{Kind: supervisor.Stop, Rule: "dead-end", Message: "10 calls into a dead end (Maven cache)"},
+	} {
+		got := checkInSteer(d)
+		for _, want := range []string{d.Message, "check in", "ask_user", "continue as you are", "change approach",
+			"stop and hand off", "Do not make any other tool call"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%v: check-in steer lacks %q: %s", d.Kind, want, got)
+			}
+		}
+	}
+	if !strings.Contains(checkInSteer(supervisor.Decision{Kind: supervisor.Stop, Message: "x"}), "would stop this run") {
+		t.Error("a would-be stop should say so")
 	}
 }
 

@@ -565,9 +565,12 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	})
 	// The supervisor (#383): on efficient-tier models, watch the primary
 	// prompt's tool calls for loops. The person watching is the
-	// supervisor: while a viewer is attached it only advises them (the
-	// pattern and a suggested steer, as a notice) and leaves steering and
-	// cancelling to them. With nobody watching — an unattended pipeline
+	// supervisor: while a viewer is attached it leaves the decision to
+	// them. With ask_user mounted it steers the agent to check in — call
+	// ask_user with a status summary and choices — which parks the turn
+	// until the human answers (ADR 0017 Decision 6 makes a steer asking to
+	// check in and the blocking question compose); without it, it only
+	// advises them (the pattern and a suggested steer, as a notice). With nobody watching — an unattended pipeline
 	// run — it acts: each pattern is steered once, and if the agent keeps
 	// going the turn is stopped and the handoff below commits the work.
 	// It ignores the handoff prompt's own calls.
@@ -580,6 +583,16 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 				return
 			}
 			d := sup.Observe(tc.Title, tc.RawInput)
+			if d.Kind != supervisor.None && teeSrv != nil && teeSrv.Watched() && cfg.HITLAsk {
+				logging.Warn("supervisor (%s): asking the agent to check in with the viewer — %s", d.Rule, d.Message)
+				emitNotice("supervisor (%s): %s — asking the agent to check in with you", d.Rule, d.Message)
+				go func() {
+					if err := session.Steer(ctx, checkInSteer(d)); err != nil {
+						logging.Warn("supervisor check-in steer: %s", red.redact(err.Error()))
+					}
+				}()
+				return
+			}
 			if d.Kind != supervisor.None && teeSrv != nil && teeSrv.Watched() {
 				switch d.Kind {
 				case supervisor.Steer:
@@ -690,12 +703,23 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// fails. The tee still relays a viewer's session/cancel during the
 	// handoff, so a second cancel stops it.
 	var handoffResult *acp.PromptResult
-	if handoffText, ok := handoffPrompt(stageOutcome, viewerCancelled, supervisorStop, cfg.HITLCancelHandoff); ok {
+	cause := stopNone
+	switch {
+	case hitlUnanswered:
+		cause = stopUnanswered
+	case supervisorStop != "":
+		cause = stopSupervisor
+	case viewerCancelled:
+		cause = stopViewer
+	}
+	if handoffText, ok := handoffPrompt(stageOutcome, cause, supervisorStop, cfg.HITLCancelHandoff); ok {
 		switch {
 		case stageOutcome == outcomeLimitReached:
 			logging.Warn("execution limit reached (%s) — sending handoff prompt", limit)
-		case supervisorStop != "":
+		case cause == stopSupervisor:
 			logging.Warn("sending handoff prompt so the agent can commit its work before the supervisor's stop")
+		case cause == stopUnanswered:
+			logging.Warn("sending handoff prompt so the agent can commit its work and record the open question (the run still fails: HITL gate)")
 		default:
 			logging.Warn("sending handoff prompt so the agent can commit its work (cancel again to stop it; HARNESS_HITL_CANCEL_HANDOFF=off to skip)")
 			emitNotice("run cancelled by viewer — asking the agent to write a handoff and commit its work; cancel again to stop it now")

@@ -11,6 +11,7 @@ import (
 	"github.com/konveyor/migration-harness/internal/acp"
 	"github.com/konveyor/migration-harness/internal/git"
 	"github.com/konveyor/migration-harness/internal/logging"
+	"github.com/konveyor/migration-harness/internal/supervisor"
 )
 
 // gitWriteAccessPrefix opens the stop reason of every run stopped by the
@@ -128,20 +129,59 @@ const cancelHandoffPromptText = "A person watching this run has stopped it, so y
 // same loop.
 const supervisorHandoffPromptFormat = "The harness stopped this run because it was repeating actions without progress (%s), so you must stop working on the original task now, regardless of what remains incomplete. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed, what remains, and what you were trying when you were stopped and why it was not working, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
 
+// unansweredHandoffPromptText is sent once when the HITL gate stopped
+// the turn because an ask_user question went unanswered (ADR 0017). The
+// run still fails closed; this only keeps the work and records the open
+// question, so a human can answer it on the branch and the run can resume
+// (ADR 0023's record-plus-stage-boundary path). The agent must not ask
+// again: with nobody answering, a second question would cancel the
+// handoff too.
+const unansweredHandoffPromptText = "Nobody answered your question, so this run is stopping now and you must stop working on the original task, regardless of what remains incomplete. Do not call ask_user again. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed, what remains, and, under a heading `Open questions`, the question you asked with its options and the one you recommend, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
+
+// checkInSteer is the supervisor's steer to a watched run with ask_user
+// mounted: stop and ask the human how to go on. It is worded as a
+// request to pause and check in, which the ask_user prompt guideline
+// (ADR 0017 Decision 6) turns into a blocking question.
+func checkInSteer(d supervisor.Decision) string {
+	finding := d.Message
+	if d.Kind == supervisor.Stop {
+		finding = "the supervisor would stop this run: " + d.Message
+	}
+	return "Supervisor: " + finding + " Pause now and check in with the human before doing anything else: call " +
+		"ask_user with a short status summary (what you have done, what you are trying and why it is not " +
+		"working) and offer these choices: continue as you are, change approach, or stop and hand off. Do not " +
+		"make any other tool call until they answer, then do what they chose."
+}
+
+// stopCause is why the primary turn ended early, when it was not a limit.
+type stopCause int
+
+const (
+	stopNone stopCause = iota
+	// stopViewer: an attached viewer cancelled the run.
+	stopViewer
+	// stopUnanswered: the HITL gate cancelled the turn on an unanswered
+	// ask_user question.
+	stopUnanswered
+	// stopSupervisor: the harness's supervisor stopped the turn.
+	stopSupervisor
+)
+
 // handoffPrompt picks the one-shot wind-down prompt a stopped turn
-// gets, if any: the limit handoff (ADR 0011); the supervisor handoff
-// when the harness's supervisor stopped the turn (supervisorStop is its
-// reason); or the cancel handoff when a viewer stopped the run and
-// cancelHandoff is on. A turn that succeeded, failed, or stopped on an
-// unanswered question gets none.
-func handoffPrompt(o outcome, viewerCancelled bool, supervisorStop string, cancelHandoff bool) (string, bool) {
+// gets, if any: the limit handoff (ADR 0011); the supervisor handoff,
+// with supervisorReason; or, when hitlHandoff is on, the cancel handoff
+// for a viewer's cancel and the unanswered-question handoff for the HITL
+// gate. A turn that succeeded or failed on its own gets none.
+func handoffPrompt(o outcome, cause stopCause, supervisorReason string, hitlHandoff bool) (string, bool) {
 	switch {
 	case o == outcomeLimitReached:
 		return handoffPromptText, true
-	case supervisorStop != "":
-		return fmt.Sprintf(supervisorHandoffPromptFormat, supervisorStop), true
-	case viewerCancelled && cancelHandoff:
+	case cause == stopSupervisor:
+		return fmt.Sprintf(supervisorHandoffPromptFormat, supervisorReason), true
+	case cause == stopViewer && hitlHandoff:
 		return cancelHandoffPromptText, true
+	case cause == stopUnanswered && hitlHandoff:
+		return unansweredHandoffPromptText, true
 	default:
 		return "", false
 	}
