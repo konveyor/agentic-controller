@@ -79,6 +79,12 @@ type Config struct {
 	// the run session are relayed onto the run connection (default on;
 	// HARNESS_HITL_STEER=off makes the run stream watch-only).
 	HITLSteer bool
+	// HITLCancelHandoff: when an attached viewer cancels the run, the
+	// agent gets the one-shot handoff prompt (write .konveyor/handoff.md,
+	// commit its work) before the stage finalizes, as on a limit (#383).
+	// A second cancel during the handoff stops it. Default on;
+	// HARNESS_HITL_CANCEL_HANDOFF=off finalizes straight after the cancel.
+	HITLCancelHandoff bool
 	// HITLAsk: the agent gets an ask_user tool (the harness's own stdio
 	// MCP server) whose questions reach attached viewers as
 	// elicitation/create asks and block the turn until answered; with
@@ -247,6 +253,7 @@ func LoadFromEnv() (*Config, error) {
 	// (and steering), so only an explicit opt-out disables them.
 	cfg.ACPTee = !envSwitchedOff("HARNESS_ACP_TEE")
 	cfg.HITLSteer = !envSwitchedOff("HARNESS_HITL_STEER")
+	cfg.HITLCancelHandoff = !envSwitchedOff("HARNESS_HITL_CANCEL_HANDOFF")
 	// ask_user is the exception: it is the one HITL feature that can FAIL
 	// a run (an unanswered question, ADR 0017), so it is opt-in.
 	cfg.HITLAsk = (cfg.Params.Execution.AskUser || envSwitchedOn("HARNESS_HITL_ASK")) &&

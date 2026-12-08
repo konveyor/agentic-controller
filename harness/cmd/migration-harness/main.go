@@ -627,14 +627,21 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		emitNotice("the model call failed: %s", promptDetail)
 	}
 
-	// 9b. One-shot handoff prompt when a limit was reached (ADR 0011).
-	// A handoff-prompt error is logged only — the limit-reached outcome
-	// stands regardless; the watcher has been auto-pushing throughout
-	// the run, so real work isn't lost even if this best-effort round
-	// trip fails.
+	// 9b. One-shot handoff prompt when a limit was reached (ADR 0011) or
+	// an attached viewer cancelled the run (#383). A handoff-prompt
+	// error is logged only — the outcome stands regardless; the watcher
+	// has been pushing the agent's commits throughout the run, so
+	// committed work isn't lost even if this best-effort round trip
+	// fails. The tee still relays a viewer's session/cancel during the
+	// handoff, so a second cancel stops it.
 	var handoffResult *acp.PromptResult
-	if stageOutcome == outcomeLimitReached {
-		logging.Warn("execution limit reached (%s) — sending handoff prompt", limit)
+	if handoffText, ok := handoffPrompt(stageOutcome, viewerCancelled, cfg.HITLCancelHandoff); ok {
+		if stageOutcome == outcomeLimitReached {
+			logging.Warn("execution limit reached (%s) — sending handoff prompt", limit)
+		} else {
+			logging.Warn("sending handoff prompt so the agent can commit its work (cancel again to stop it; HARNESS_HITL_CANCEL_HANDOFF=off to skip)")
+			emitNotice("run cancelled by viewer — asking the agent to write a handoff and commit its work; cancel again to stop it now")
+		}
 		// ACP cost is session-cumulative (combineUsage relies on the same
 		// fact), so the handoff call must compare against the full
 		// configured MaxCost, not the primary's reserved CostLimit —
@@ -644,10 +651,10 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		// before being cancelled itself.
 		var handoffErr error
 		handoffResult, handoffErr = session.SendPrompt(ctx, sessionID, []acp.ContentBlock{
-			{Type: "text", Text: handoffPromptText},
+			{Type: "text", Text: handoffText},
 		}, cfg.MaxCost)
 		if handoffErr != nil {
-			logging.Warn("handoff prompt: %s — continuing, the limit-reached outcome stands", red.redact(handoffErr.Error()))
+			logging.Warn("handoff prompt: %s — continuing, the %s outcome stands", red.redact(handoffErr.Error()), stageOutcome)
 		}
 		if handoffResult != nil {
 			logAgentClosingMessage(handoffResult, red)

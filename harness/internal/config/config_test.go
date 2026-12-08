@@ -36,6 +36,7 @@ func clearKonveyorEnv(t *testing.T) {
 		"HUB_TOKEN_ID",
 		"HARNESS_ACP_TEE",
 		"HARNESS_HITL_STEER",
+		"HARNESS_HITL_CANCEL_HANDOFF",
 		"HARNESS_HITL_ASK",
 		"HARNESS_HITL_TIMEOUT_SECONDS",
 		"HARNESS_GIT_WRITE_CHECK",
@@ -544,6 +545,33 @@ func TestHITLTimeoutClampedAndSteerSwitch(t *testing.T) {
 	}
 	if cfg.HITLSteer {
 		t.Error("HARNESS_HITL_STEER=OFF (padded, uppercase) should disable steering")
+	}
+}
+
+// A viewer's cancel gets the handoff prompt by default (#383); the
+// switch turns that off without touching steering itself.
+func TestHITLCancelHandoffSwitch(t *testing.T) {
+	clearKonveyorEnv(t)
+	setRequiredEnv(t)
+
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv: %v", err)
+	}
+	if !cfg.HITLCancelHandoff {
+		t.Error("HITLCancelHandoff should default on")
+	}
+
+	t.Setenv("HARNESS_HITL_CANCEL_HANDOFF", "off")
+	cfg, err = LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv: %v", err)
+	}
+	if cfg.HITLCancelHandoff {
+		t.Error("HARNESS_HITL_CANCEL_HANDOFF=off should disable the cancel handoff")
+	}
+	if !cfg.HITLSteer {
+		t.Error("HARNESS_HITL_CANCEL_HANDOFF=off must not disable steering")
 	}
 }
 
