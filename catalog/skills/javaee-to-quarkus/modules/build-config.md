@@ -31,7 +31,7 @@ Also remove `maven-war-plugin` from `<build><plugins>`.
 
 ### Add Quarkus BOM
 
-Use version 3.8.4, here and for the plugin below. This skill is written against that release: the extension names, `references/dependency-map.md` and the API rules in later phases are checked against it. Do not pick a newer version, even one you know exists.
+Use one Quarkus version for the BOM and for the plugin below. Unless the run names a version, use 3.8.4: this skill's extension names, `references/dependency-map.md` and the API rules in later phases are written against it. With 3.9 or later, use the renamed REST extensions that `references/dependency-map.md` lists. Do not change the version to get past a build error.
 
 ```xml
 <dependencyManagement>
@@ -123,5 +123,5 @@ Common issues:
 - Missing Quarkus extensions for dependencies the app uses
 - An artifact or version that does not exist (check-compile lists it as unresolved): use the one in `references/dependency-map.md`
 - Version conflicts between old Java EE JARs and Quarkus-managed dependencies: remove the old JAR, or its `<version>` (see above)
-- The Quarkus plugin fails to load (`No implementation for ... was bound`, `A required class was missing while executing io.quarkus...`): the pom's Quarkus version or an old pinned library is wrong, not the Maven install. Check the BOM and plugin are 3.8.4 and no replaced library keeps an explicit version
+- The Quarkus plugin fails to load (`No implementation for ... was bound`, `A required class was missing while executing io.quarkus...`): the pom's Quarkus version or an old pinned library is wrong, not the Maven install. Check the BOM and plugin use the same version (3.8.4 unless the run named another) and no replaced library keeps an explicit version
 - `maven-war-plugin` left in pom.xml after packaging change
