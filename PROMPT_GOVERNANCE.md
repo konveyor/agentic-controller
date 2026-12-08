@@ -55,12 +55,17 @@ fields are accepted are governance-relevant and worth calling out in a PR.
 ## CI gates
 
 The [Validate and Build Skills
-workflow](.github/workflows/skills.yml), triggered on catalog changes, runs:
+workflow](.github/workflows/skills.yml) runs on every PR and merge-queue
+build:
 
 - **Frontmatter validation** - `make skill-validate`: every skill parses, and
   frontmatter stays within the closed Agent Skills field set (ADR 0015).
 - **Bundle build** - `make skill-build`: the catalog assembles into the
   bundle the skills image is built from.
+
+Inline skills embedded in `config/defaults/` SkillCards (for example
+`skillcard_inline_house_rules.yaml`) are not covered by `make skill-validate`
+yet; review them by hand.
 
 Planned follow-ups, not yet in place: a version registry for the catalog with
 a CI check that a PR touching a skill bumps its version, and a semantic
@@ -87,7 +92,6 @@ anything changing how the agent treats analyzed-repo content:
 
 ## Branch protection (repo admin action - not in code)
 
-A repository admin must, for `main`:
-
-1. Require review from Code Owners so `catalog/**` edits need a skill owner.
-2. Require the skills workflow checks on `catalog/**` changes.
+The `main merge queue` ruleset already requires the `skills` check. A
+repository admin must also turn on required Code Owner review there, so
+`catalog/` and `config/defaults/` edits need a skill owner.
