@@ -222,8 +222,9 @@ func TestBuildEnvVarsUserEnvCollision(t *testing.T) {
 		}
 		got[e.Name] = e
 	}
-	if e := got["KONVEYOR_ACP_SECRET_KEY"]; e.Value != "user-key" || e.ValueFrom != nil {
-		t.Errorf("KONVEYOR_ACP_SECRET_KEY = %+v, want the user's plain value", e)
+	if e := got["KONVEYOR_ACP_SECRET_KEY"]; e.Value != "" || e.ValueFrom == nil ||
+		e.ValueFrom.SecretKeyRef == nil || e.ValueFrom.SecretKeyRef.Name != "acp-secret" {
+		t.Errorf("KONVEYOR_ACP_SECRET_KEY = %+v, want the controller's secretKeyRef to acp-secret", e)
 	}
 	if e := got["KONVEYOR_PROMPT"]; e.Value != "user prompt" {
 		t.Errorf("KONVEYOR_PROMPT = %q, want the user's value", e.Value)
