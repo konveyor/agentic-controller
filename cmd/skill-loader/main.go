@@ -33,6 +33,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -40,6 +41,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/konveyor/agentic-controller/internal/skills"
+	"github.com/konveyor/agentic-controller/recording"
 )
 
 const (
@@ -127,16 +129,42 @@ func init() {
 // logf writes progress to stderr, which is what `kubectl logs` shows for a
 // container that only exists to succeed or fail loudly.
 func logf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	_, _ = fmt.Fprintf(skills.LogOutput, format+"\n", args...)
+}
+
+// teeLogToRelay copies the loader's output to the file named by
+// KONVEYOR_SKILL_LOADER_LOG, on an emptyDir the agent container also
+// mounts. The loader exits before the harness starts, so this is how its
+// log reaches a recorded run's artifacts — no pod log API involved (ADR
+// 0024 §1). Best-effort: a relay that cannot be opened costs the recorded
+// copy, never the load.
+func teeLogToRelay() func() {
+	path := os.Getenv(recording.EnvSkillLoaderLog)
+	if path == "" {
+		return func() {}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "skill-loader: cannot open log relay %s: %v\n", path, err)
+		return func() {}
+	}
+	skills.LogOutput = io.MultiWriter(os.Stderr, f)
+	return func() {
+		skills.LogOutput = os.Stderr
+		_ = f.Close()
+	}
 }
 
 func main() {
+	closeRelay := teeLogToRelay()
 	// The subcommands report their own failures, with the detail that makes an
 	// init-container log useful. Printing err here as well would say the same
 	// thing twice in the one place an operator looks.
 	if err := rootCmd.Execute(); err != nil {
+		closeRelay()
 		os.Exit(1)
 	}
+	closeRelay()
 }
 
 func loadSkills(cmd *cobra.Command, args []string) error {

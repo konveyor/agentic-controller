@@ -330,6 +330,130 @@ type AgentRunSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	StartupDeadlineSeconds *int32 `json:"startupDeadlineSeconds,omitempty"`
+
+	// Recording controls whether this run's transcript and logs are
+	// persisted to the controller's recording sink (ADR 0024). Runs are
+	// recorded by default whenever a sink is configured; set
+	// recording.enabled=false to opt out. Runs in approve mode or with
+	// execution.askUser are never recorded, whatever this says.
+	// +optional
+	Recording *RecordingSpec `json:"recording,omitempty"`
+}
+
+// RecordingSpec is a run's recording opt-out and retention (ADR 0024 §4,
+// §8).
+type RecordingSpec struct {
+	// Enabled turns recording off for this run when false. Unset or true
+	// records the run when the controller has a sink configured and the
+	// run is not gated (approve mode, askUser).
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// TTLSeconds is how long the run's recording is kept after it is done,
+	// independent of the AgentRun's own lifetime: deleting the run removes
+	// its index, not its history. Unset uses the controller default
+	// (--recording-ttl, 30 days).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	TTLSeconds *int64 `json:"ttlSeconds,omitempty"`
+}
+
+// RecordingState is the state of a run's recording.
+// +kubebuilder:validation:Enum=recording;complete;incomplete;skipped
+type RecordingState string
+
+const (
+	// RecordingStateRecording — the run is active and its recorder is
+	// writing.
+	RecordingStateRecording RecordingState = "recording"
+	// RecordingStateComplete — every frame was durably recorded: no gaps
+	// and no write failures.
+	RecordingStateComplete RecordingState = "complete"
+	// RecordingStateIncomplete — the recording has a gap, a write
+	// failure, or the harness ended without reporting completion.
+	RecordingStateIncomplete RecordingState = "incomplete"
+	// RecordingStateSkipped — the run was deliberately not recorded; see
+	// skipReason.
+	RecordingStateSkipped RecordingState = "skipped"
+)
+
+// RecordingSkipReason says why a run was not recorded.
+// +kubebuilder:validation:Enum=approveMode;askUser;disabled;noSink
+type RecordingSkipReason string
+
+const (
+	RecordingSkipApproveMode RecordingSkipReason = "approveMode"
+	RecordingSkipAskUser     RecordingSkipReason = "askUser"
+	RecordingSkipDisabled    RecordingSkipReason = "disabled"
+	RecordingSkipNoSink      RecordingSkipReason = "noSink"
+)
+
+// RecordingGap is an interval a recording does not cover.
+type RecordingGap struct {
+	From metav1.Time `json:"from"`
+	To   metav1.Time `json:"to"`
+	// Stream names the affected stream when it is not the transcript.
+	// +optional
+	Stream string `json:"stream,omitempty"`
+	// Reason is the machine-oriented cause (dropped, queueFull,
+	// writeFailed, finalSuffix, harnessLost).
+	// +optional
+	Reason string `json:"reason,omitempty"`
+	// Salvaged marks a gap the controller backfilled from the raw pod
+	// log. Salvaged content is not redacted.
+	// +optional
+	Salvaged bool `json:"salvaged,omitempty"`
+}
+
+// RecordingLocation names where a recording lives.
+type RecordingLocation struct {
+	// Sink is the sink type (s3, hub).
+	Sink string `json:"sink"`
+	// Prefix is the recording's directory within the sink.
+	Prefix string `json:"prefix"`
+}
+
+// RecordingStatus is the controller's view of a run's recording, derived
+// without reading the sink (ADR 0024 §8).
+type RecordingStatus struct {
+	// State is the recording's state.
+	State RecordingState `json:"state"`
+
+	// SkipReason says why a skipped run was not recorded.
+	// +optional
+	SkipReason RecordingSkipReason `json:"skipReason,omitempty"`
+
+	// Gaps lists intervals the recording does not cover, as the harness
+	// reported them (bounded; meta.json in the sink carries the full
+	// list) plus any the controller recorded for a harness that never
+	// finalized.
+	// +optional
+	// +kubebuilder:validation:MaxItems=16
+	Gaps []RecordingGap `json:"gaps,omitempty"`
+
+	// GapCount is the total number of gaps, which may exceed len(gaps).
+	// +optional
+	GapCount int32 `json:"gapCount,omitempty"`
+
+	// Location is where the recording lives.
+	// +optional
+	Location *RecordingLocation `json:"location,omitempty"`
+
+	// TTLSeconds is the retention the recording was made with.
+	// +optional
+	TTLSeconds *int64 `json:"ttlSeconds,omitempty"`
+
+	// ExpiresAt is when the recording becomes eligible for deletion, set
+	// once it is done: its completion plus the TTL. The sink's meta.json
+	// carries the authoritative expiry (last durable flush plus the TTL).
+	// +optional
+	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+
+	// Settled is set once the controller has finalized, in the sink, a
+	// recording whose harness never did (ADR 0024 §2): the backstop has
+	// run and will not run again.
+	// +optional
+	Settled bool `json:"settled,omitempty"`
 }
 
 // AgentRunStatus defines the observed state of an AgentRun.
@@ -397,6 +521,12 @@ type AgentRunStatus struct {
 	// stays uninterpreted. Absent if the harness wrote nothing parseable.
 	// +optional
 	TerminationData *runtime.RawExtension `json:"terminationData,omitempty"`
+
+	// Recording reports the state and location of the run's recorded
+	// transcript and logs (ADR 0024). Absent on runs created before
+	// recording existed.
+	// +optional
+	Recording *RecordingStatus `json:"recording,omitempty"`
 }
 
 // +kubebuilder:object:root=true

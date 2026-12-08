@@ -1,0 +1,14 @@
+# Grants read access to the controller's recording read listener (ADR 0024
+# §7): AgentRun transcripts and logs, served in-cluster behind the same
+# SubjectAccessReview filter as the metrics endpoint. Bind it to the client
+# that proxies recordings to users (Konveyor Hub's service account), which
+# makes the per-application authorization decision itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: recording-reader
+rules:
+- nonResourceURLs:
+  - "/agentruns/*"
+  verbs:
+  - get

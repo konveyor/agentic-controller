@@ -13,6 +13,8 @@ import (
 	"github.com/konveyor/migration-harness/internal/git"
 
 	"github.com/konveyor/migration-harness/internal/acp"
+
+	"github.com/konveyor/agentic-controller/recording"
 )
 
 func TestOutcomeExitCode(t *testing.T) {
@@ -664,5 +666,30 @@ func TestPromptFailureDetailBoundsAnEnormousGooseLine(t *testing.T) {
 		func() string { return "ERROR goose: " + strings.Repeat("x", 10_000) })
 	if n := utf8.RuneCountInString(got); n > providerErrorSummaryLen+100 {
 		t.Errorf("promptFailureDetail is %d runes, want it cut near %d", n, providerErrorSummaryLen)
+	}
+}
+
+// The recording verdict survives every trim: a blob without it reads as a
+// harness that died before finalizing, and the run's recording would be
+// reported incomplete for the wrong reason.
+func TestWriteTerminationLogKeepsRecordingVerdictWhenTrimming(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "termination-log")
+	gaps := make([]recording.Gap, recording.MaxReportedGaps)
+	writeTerminationLog(path, terminationBlob{
+		ExitCode: 1, Outcome: "failed",
+		MavenProxyWarning: strings.Repeat("x", maxTerminationLogBytes+500),
+		StopReason:        strings.Repeat("y", maxTerminationLogBytes),
+		Recording:         &recording.Report{State: recording.StateIncomplete, Gaps: gaps, GapCount: 12},
+	})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got terminationBlob
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Recording == nil || got.Recording.State != recording.StateIncomplete || got.Recording.GapCount != 12 {
+		t.Fatalf("recording verdict lost: %+v", got.Recording)
 	}
 }

@@ -54,6 +54,7 @@ import (
 
 	"github.com/konveyor/agentic-controller/api/skill"
 	konveyoriov1alpha1 "github.com/konveyor/agentic-controller/api/v1alpha1"
+	"github.com/konveyor/agentic-controller/recording"
 )
 
 const (
@@ -157,6 +158,7 @@ var reservedMountPaths = []string{
 	path.Dir(ParamsFilePath), // /run/konveyor
 	workspaceDir,             // /workspace
 	tmpDir,                   // /tmp
+	recordingRelayDir,        // /opt/konveyor-recording
 	"/var/run/secrets/kubernetes.io/serviceaccount", // injected by Kubernetes
 }
 
@@ -194,6 +196,26 @@ type AgentRunReconciler struct {
 	// no default deadline; fatal pod errors still fail runs immediately.
 	// Set from --agentrun-startup-deadline.
 	DefaultStartupDeadline *time.Duration
+
+	// RecordingSalvage enables the backstop's salvage pass: for a recorded
+	// run whose harness died without finalizing, append the pod log's
+	// unrecorded tail to the sink (ADR 0024 §2). The salvaged tail is not
+	// redacted; an install that cannot accept that disables salvage, not
+	// the redactor. Set from --recording-salvage.
+	RecordingSalvage bool
+
+	// PodLogs reads container logs for salvage. Nil disables salvage.
+	PodLogs PodLogs
+
+	// Recording is the configured run-artifact sink (ADR 0024). Nil, or a
+	// provider with no sink type, records nothing: every run's recording
+	// is skipped with reason noSink and the harness is told so.
+	Recording *SinkProvider
+
+	// RecordingTTL is the default retention of a done recording, for runs
+	// that do not set spec.recording.ttlSeconds. Zero means
+	// DefaultRecordingTTL. Set from --recording-ttl.
+	RecordingTTL time.Duration
 
 	// apiReader reads directly from the API server, bypassing the manager
 	// cache. It is used where a cache miss would otherwise be acted on
@@ -258,7 +280,7 @@ func (r *AgentRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// A terminal run has no execution work left; the only remaining action is
 	// TTL-based garbage collection (delete once the run's lifetime elapses).
 	if isTerminalPhase(run.Status.Phase) {
-		return r.reconcileTTL(ctx, &run, original)
+		return r.reconcileTerminal(ctx, &run, original)
 	}
 
 	// Shed the legacy Ready condition on any live run created before it was
@@ -781,6 +803,21 @@ func (r *AgentRunReconciler) createSandbox(
 		return "", fmt.Errorf("building env vars: %w", err)
 	}
 
+	// Recording (ADR 0024): decide the gate, project the harness's sink
+	// credential, and always emit the managed recording environment —
+	// last, and with any user copy already dropped by buildEnvVars — so a
+	// run can never point its writes somewhere else.
+	// Recording must never fail a run: a sink Secret that is missing,
+	// invalid or unreadable costs this run its recording, reported as
+	// incomplete, and nothing else.
+	recPlan, err := r.planRecording(ctx, run)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "Recording could not be set up; the run continues unrecorded",
+			"agentRun", run.Name)
+		recPlan = unrecordedPlan(konveyoriov1alpha1.RecordingStateIncomplete, "")
+	}
+	env = append(env, recPlan.env...)
+
 	// Create the params.json ConfigMap and mount it at
 	// /run/konveyor/params.json.
 	paramsVolume, paramsMount, err := r.createParamsConfigMap(ctx, run, params)
@@ -866,6 +903,18 @@ func (r *AgentRunReconciler) createSandbox(
 	volumes = append(volumes, fmVolumes...)
 	volumeMounts = append(volumeMounts, fmMounts...)
 
+	loader := skillLoaderContainer(r.SkillLoaderImage, skillSrc, loaderMounts)
+	if recPlan.recorded {
+		// The skill-loader exits before the harness starts, so it tees its
+		// own log onto a shared emptyDir that the harness relays to the
+		// sink at startup — no pod log API, identical on every sink.
+		relay, loaderMount, agentMount := recordingRelayVolume()
+		volumes = append(volumes, relay)
+		volumeMounts = append(volumeMounts, agentMount)
+		loader.VolumeMounts = append(loader.VolumeMounts, loaderMount)
+		loader.Env = append(loader.Env, corev1.EnvVar{Name: recording.EnvSkillLoaderLog, Value: skillLoaderLogPath})
+	}
+
 	// Create the Sandbox CR.
 	serviceEnabled := true
 	sandbox := &sandboxv1beta1.Sandbox{
@@ -891,6 +940,11 @@ func (r *AgentRunReconciler) createSandbox(
 							labelAgentRun:  run.Name,
 							labelAgent:     agent.Name,
 						},
+						// The run's UID, for the harness's downward-API
+						// identity (ADR 0024 §5).
+						Annotations: map[string]string{
+							annotationAgentRunUID: string(run.UID),
+						},
 					},
 					Spec: corev1.PodSpec{
 						// Never restart — a failed container must reach a terminal
@@ -899,10 +953,8 @@ func (r *AgentRunReconciler) createSandbox(
 						// (#51). The tradeoff is that transient failures (image
 						// pull blips, node eviction) are not retried. Bounded
 						// retry (backoffLimit-style) can be added later if needed.
-						RestartPolicy: corev1.RestartPolicyNever,
-						InitContainers: []corev1.Container{
-							skillLoaderContainer(r.SkillLoaderImage, skillSrc, loaderMounts),
-						},
+						RestartPolicy:  corev1.RestartPolicyNever,
+						InitContainers: []corev1.Container{loader},
 						Containers: []corev1.Container{
 							{
 								Name:  agentContainerName,
@@ -957,6 +1009,7 @@ func (r *AgentRunReconciler) createSandbox(
 		return "", fmt.Errorf("creating Sandbox: %w", err)
 	}
 
+	run.Status.Recording = recPlan.status
 	return sandboxName, nil
 }
 
@@ -1140,6 +1193,12 @@ func (r *AgentRunReconciler) buildEnvVars(
 	// identity (one field user-supplied, the other the harness default).
 	for _, e := range run.Spec.Env {
 		if e.Name == gitAuthorNameEnv || e.Name == gitAuthorEmailEnv {
+			continue
+		}
+		// The recording environment is controller-managed too (ADR
+		// 0024): a user copy could redirect this run's writes into
+		// another run's prefix. createSandbox emits the real values.
+		if isManagedRecordingEnv(e.Name) {
 			continue
 		}
 		env = append(env, e)
@@ -1953,6 +2012,12 @@ func (r *AgentRunReconciler) patchRunStatus(
 	run *konveyoriov1alpha1.AgentRun,
 	original *konveyoriov1alpha1.AgentRun,
 ) (ctrl.Result, error) {
+	// The recording backstop runs here, the one funnel every terminal
+	// transition passes through — not at each of the sites that fail a
+	// run — so no terminal run is left reporting an active recording.
+	if isTerminalPhase(run.Status.Phase) {
+		r.settleRecording(run)
+	}
 	if err := r.Status().Patch(ctx, run, client.MergeFrom(original)); err != nil {
 		log.FromContext(ctx).Error(err, "Failed to patch AgentRun status",
 			"agentRun", run.Name)
@@ -1966,6 +2031,29 @@ func (r *AgentRunReconciler) patchRunStatus(
 func isTerminalPhase(phase konveyoriov1alpha1.AgentRunPhase) bool {
 	return phase == konveyoriov1alpha1.AgentRunPhaseSucceeded ||
 		phase == konveyoriov1alpha1.AgentRunPhaseFailed
+}
+
+// reconcileTerminal handles a finished run: the recording backstop first
+// (ADR 0024 §2) — salvage reads the pod log, which TTL deletion would take
+// with it — then TTL-based garbage collection.
+func (r *AgentRunReconciler) reconcileTerminal(
+	ctx context.Context,
+	run *konveyoriov1alpha1.AgentRun,
+	original *konveyoriov1alpha1.AgentRun,
+) (ctrl.Result, error) {
+	changed, backstop := r.runBackstop(ctx, run)
+	if changed {
+		if _, err := r.patchRunStatus(ctx, run, original); err != nil {
+			return ctrl.Result{}, err
+		}
+		original = run.DeepCopy()
+	}
+	res, err := r.reconcileTTL(ctx, run, original)
+	if err == nil && backstop.RequeueAfter > 0 &&
+		(res.RequeueAfter == 0 || backstop.RequeueAfter < res.RequeueAfter) {
+		res.RequeueAfter = backstop.RequeueAfter
+	}
+	return res, err
 }
 
 // effectiveTTL resolves a terminal AgentRun's lifetime: the run's own

@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/konveyor/agentic-controller/api/skill"
+	"github.com/konveyor/agentic-controller/recording"
 	"github.com/konveyor/migration-harness/internal/acp"
 	"github.com/konveyor/migration-harness/internal/askuser"
 	"github.com/konveyor/migration-harness/internal/config"
@@ -29,6 +30,8 @@ import (
 	"github.com/konveyor/migration-harness/internal/params"
 	"github.com/konveyor/migration-harness/internal/prompt"
 	"github.com/konveyor/migration-harness/internal/proxy"
+	"github.com/konveyor/migration-harness/internal/recorder"
+	"github.com/konveyor/migration-harness/internal/redaction"
 	"github.com/konveyor/migration-harness/internal/tee"
 	"github.com/konveyor/migration-harness/internal/watcher"
 )
@@ -138,10 +141,88 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		writeTerminationLog(terminationLogPath(), term)
 	}()
 
+	// Run artifact recording (ADR 0024). Finalized on the way out, after
+	// everything else the run does and before the termination log — the
+	// report rides in it, the one channel to the controller the harness
+	// has. Registered here, after the termination-log defer, so it runs
+	// first; it reads rec and recReport when it runs.
+	var rec *recorder.Recorder
+	var recReport *recording.Report
+	recRed := redaction.New()
+	// finalizeRecording runs once. The Hub token revocation below calls it
+	// first: on the Hub sink the recorder writes with that token, so its
+	// last flush and the terminal meta.json must land before revocation.
+	recFinalized := false
+	finalizeRecording := func() {
+		if recFinalized {
+			return
+		}
+		recFinalized = true
+		if rec != nil {
+			fctx, fcancel := context.WithTimeout(context.Background(), recordingFinalizeTimeout)
+			rep := rec.Finalize(fctx)
+			fcancel()
+			logging.SetTee(nil)
+			recReport = &rep
+			logging.Info("recording %s (%d gap(s))", rep.State, rep.GapCount)
+		}
+	}
+	defer func() {
+		finalizeRecording()
+		term.Recording = recReport
+	}()
+
+	// The recording configuration and the sink credential are read, and
+	// the credential cleared from the environment, before anything else
+	// runs: the agent inherits this process's environment and must never
+	// hold it (ADR 0024 §9, principle 3).
+	recCfg, recOn, recCfgErr := recording.HarnessConfigFromEnv(os.Getenv)
+	recRed.Add(red.secretsSnapshot()...)
+	recRed.Add(recCfg.S3.AccessKeyID, recCfg.S3.SecretAccessKey, recCfg.Hub.Token)
+	for _, name := range recording.ManagedEnv {
+		_ = os.Unsetenv(name)
+	}
+
 	// 1. Load config from env
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
 		return 1, fmt.Errorf("config: %w", err)
+	}
+
+	// 1b. Start recording. The gate is enforced before a recorder exists
+	// (ADR 0024 §3): a run whose semantics depend on a human answering
+	// gets none at all, judged on the effective configuration — the
+	// environment can switch ask_user on without the controller knowing,
+	// and the controller honours the skip this reports.
+	switch {
+	case !recOn:
+	case cfg.Params.Execution.Mode == "approve":
+		r := recorder.Skipped(recording.SkipApproveMode)
+		recReport = &r
+		logging.Info("recording: skipped — approve mode")
+	case cfg.HITLAsk:
+		r := recorder.Skipped(recording.SkipAskUser)
+		recReport = &r
+		logging.Info("recording: skipped — ask_user is mounted")
+	case recCfgErr != nil:
+		// Recording-must-never-fail-a-run: a bad sink configuration costs
+		// the recording, reported as such, and nothing else.
+		logging.Warn("recording: %v — the run continues unrecorded", recCfgErr)
+		recReport = &recording.Report{State: recording.StateIncomplete}
+	default:
+		if sink, err := newRecordingSink(recCfg); err != nil {
+			logging.Warn("recording: %v — the run continues unrecorded", err)
+			recReport = &recording.Report{State: recording.StateIncomplete}
+		} else {
+			rec = recorder.Start(recorder.Config{Sink: sink, Run: recCfg.Run, TTL: recCfg.TTL, Redactor: recRed})
+			logging.SetTee(rec.LogWriter("container"))
+			if recCfg.SkillLoaderLog != "" {
+				if err := rec.RelayFile(recording.StreamSkillLoaderLog, recCfg.SkillLoaderLog); err != nil {
+					logging.Warn("recording: relay skill-loader log: %v", err)
+				}
+			}
+			logging.Ok("recording to %s sink (%s)", recCfg.Sink, recCfg.Run)
+		}
 	}
 
 	// 2. Resolve app info + git creds from Hub
@@ -160,6 +241,7 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	if tokenID, ok := parseHubTokenID(cfg); ok {
 		intermediate := isIntermediateWorkflowStage(cfg)
 		defer func() {
+			finalizeRecording()
 			if intermediate && stageSucceeded {
 				logging.Info("intermediate workflow stage succeeded — deferring token revocation to next stage")
 				return
@@ -191,6 +273,7 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		red.addSecrets(creds.KeyPassphrase)
 		red.addSecrets(privateKeyFragments(creds.PrivateKey)...)
 	}
+	recRed.Add(red.secretsSnapshot()...)
 
 	if cfg.TargetBranch == creds.Branch {
 		return 1, fmt.Errorf("TARGET_BRANCH %q must differ from source branch", cfg.TargetBranch)
@@ -209,6 +292,7 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		return 1, fmt.Errorf("Hub proxy configuration: %w; set HARNESS_HUB_PROXY=off to use supplied proxy settings", err)
 	}
 	red.addSecrets(proxyPolicy.Secrets()...)
+	recRed.Add(proxyPolicy.Secrets()...)
 	restoreGitProxy := git.ConfigureProxy(proxyPolicy.GitProxy)
 	defer restoreGitProxy()
 	// Bounds the dial and handshake of every SSH connection go-git
@@ -218,6 +302,7 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	defer restoreSSHHandshakeBudget()
 
 	mavenProxyWarning, err = prepareMavenSettings(hubClient, cfg.AppID, red, proxyPolicy.HubProxies()...)
+	recRed.Add(red.secretsSnapshot()...)
 	if err != nil {
 		return 1, fmt.Errorf("Maven settings: %w", err)
 	}
@@ -364,6 +449,12 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		return 1, fmt.Errorf("connect to goose: %w", err)
 	}
 	defer wsClient.Close()
+	if rec != nil {
+		// Prompts, steering, cancellation and asks with their outcomes
+		// are requests and responses, not notifications: the observer is
+		// how they reach the record (ADR 0024 §6).
+		wsClient.SetFrameObserver(rec.RecordFrame)
+	}
 
 	session := acp.NewSessionClient(wsClient)
 	// ask_user: the harness binary doubles as a stdio MCP server giving the
@@ -399,21 +490,40 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// run (steer/cancel) unless HARNESS_HITL_STEER=off. Permission asks
 	// are offered to whoever is watching. Failure here never fails the
 	// run — it only loses live viewers.
+	//
+	// The recorder subscribes to the run connection on its own, so a
+	// listener that fails to bind loses live viewers, never the recording.
+	// The tee's run-frame emitter is still wired when recording without a
+	// listener: the harness's own lifecycle frames are part of the record.
+	if rec != nil {
+		rec.AttachRun(wsClient)
+	}
 	var teeSrv *tee.Server
-	if cfg.ACPTee {
+	if cfg.ACPTee || rec != nil {
 		t := tee.New(tee.Config{
 			SecretKey:    cfg.ACPSecretKey,
 			UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", srv.Port()),
 			HITLTimeout:  cfg.HITLTimeout,
 			SteerEnabled: cfg.HITLSteer,
 		})
-		if err := t.Start(goose.DefaultACPPort); err != nil {
-			logging.Warn("ACP tee: %v — run continues without live viewers", err)
-		} else {
+		if rec != nil {
+			t.SetFrameHook(rec.RecordFrame)
+		}
+		listening := false
+		if cfg.ACPTee {
+			if err := t.Start(goose.DefaultACPPort); err != nil {
+				logging.Warn("ACP tee: %v — run continues without live viewers", err)
+			} else {
+				listening = true
+			}
+		}
+		if listening || rec != nil {
 			defer t.Stop()
 			t.AttachRun(wsClient, sessionID)
-			session.SetPermissionForwarder(t)
 			teeSrv = t
+		}
+		if listening {
+			session.SetPermissionForwarder(t)
 			logging.Ok("ACP tee on :%d (goose loopback :%d, viewer steering %s)",
 				goose.DefaultACPPort, srv.Port(), map[bool]string{true: "on", false: "off"}[cfg.HITLSteer])
 		}

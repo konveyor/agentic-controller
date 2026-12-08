@@ -202,6 +202,22 @@ type Server struct {
 	// replay holds the harness's own emitted status frames for viewers
 	// that attach later. Guarded by mu.
 	replay [][]byte
+
+	// frameHook receives every harness-authored run frame (plan ladder,
+	// pushes, notices, outcome) — the run narrative goose cannot see —
+	// so the recorder captures it like any other frame (ADR 0024 §1).
+	frameHook atomic.Pointer[func(frame []byte)]
+}
+
+// SetFrameHook installs fn to receive every frame the harness emits on
+// the run session, whether or not a viewer is attached and whether or not
+// the listener started. fn must not block.
+func (s *Server) SetFrameHook(fn func(frame []byte)) {
+	if fn == nil {
+		s.frameHook.Store(nil)
+		return
+	}
+	s.frameHook.Store(&fn)
 }
 
 // New creates a tee server. Call Start to listen and AttachRun to begin
@@ -438,6 +454,9 @@ func (s *Server) emitRunFrame(method string, update any, replayKey string) {
 	s.trimReplayLocked()
 	s.mu.Unlock()
 
+	if hook := s.frameHook.Load(); hook != nil {
+		(*hook)(frame)
+	}
 	s.broadcast(frame)
 }
 

@@ -1,0 +1,22 @@
+# The recording read listener (ADR 0024 §7). It only listens when the
+# manager runs with --recording-sink set; without a sink this Service has no
+# ready endpoint and serves nothing. In-cluster only: expose it through no
+# Route or Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: agentic-controller
+    app.kubernetes.io/managed-by: kustomize
+  name: controller-manager-recording-service
+  namespace: system
+spec:
+  ports:
+  - name: recording
+    port: 8444
+    protocol: TCP
+    targetPort: recording
+  selector:
+    control-plane: controller-manager
+    app.kubernetes.io/name: agentic-controller

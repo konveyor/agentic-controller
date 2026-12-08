@@ -392,6 +392,29 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              recording:
+                description: |-
+                  Recording controls whether this workflow's stages are recorded
+                  (ADR 0024). The controller copies it onto every stage AgentRun it
+                  creates. Unset records every stage when the controller has a sink
+                  configured.
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled turns recording off for this run when false. Unset or true
+                      records the run when the controller has a sink configured and the
+                      run is not gated (approve mode, askUser).
+                    type: boolean
+                  ttlSeconds:
+                    description: |-
+                      TTLSeconds is how long the run's recording is kept after it is done,
+                      independent of the AgentRun's own lifetime: deleting the run removes
+                      its index, not its history. Unset uses the controller default
+                      (--recording-ttl, 30 days).
+                    format: int64
+                    minimum: 0
+                    type: integer
+                type: object
               ttlSecondsAfterFinished:
                 description: |-
                   TTLSecondsAfterFinished limits the lifetime of an AgentWorkflowRun that

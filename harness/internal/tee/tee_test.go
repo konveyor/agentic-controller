@@ -1367,3 +1367,23 @@ func TestReplayKeepsOnlyLatestOutcome(t *testing.T) {
 		t.Errorf("replayed outcome is not the latest: %s", replay[0])
 	}
 }
+
+// Harness-authored run frames reach the recorder's hook whether or not a
+// viewer is attached.
+func TestFrameHookSeesHarnessFrames(t *testing.T) {
+	_, _, s := startTee(t, Config{})
+	var mu sync.Mutex
+	var got []string
+	s.SetFrameHook(func(frame []byte) {
+		mu.Lock()
+		got = append(got, string(frame))
+		mu.Unlock()
+	})
+	s.EmitRunNotice("stage running")
+	s.EmitRunOutcome("stage succeeded")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || !strings.Contains(got[0], "stage running") || !strings.Contains(got[1], `"sessionId":"run-s1"`) {
+		t.Fatalf("hook frames = %v", got)
+	}
+}

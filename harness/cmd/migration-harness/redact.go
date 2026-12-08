@@ -57,6 +57,16 @@ func (r *redactor) addSecrets(secrets ...string) {
 	slices.SortFunc(r.secrets, func(a, b string) int { return len(b) - len(a) })
 }
 
+// secretsSnapshot returns a copy of the secret set, for the recording
+// redactor (internal/redaction), which masks the same values in the
+// recorded log and transcript.
+func (r *redactor) secretsSnapshot() []string {
+	if r == nil {
+		return nil
+	}
+	return append([]string(nil), r.secrets...)
+}
+
 // redact returns text with every known secret replaced by "[redacted]".
 func (r *redactor) redact(text string) string {
 	if r == nil {

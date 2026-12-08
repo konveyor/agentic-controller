@@ -527,6 +527,9 @@ func (r *AgentWorkflowRunReconciler) createAgentRunForStage(
 			// write the params.json workflow section and substitute
 			// $(workflow.<name>) without seeing the AgentWorkflow (ADR 0018).
 			WorkflowParams: workflowRaw,
+			// The workflow's recording opt-out and retention apply to
+			// every stage (ADR 0024 §4).
+			Recording: pbRun.Spec.Recording.DeepCopy(),
 		},
 	}
 

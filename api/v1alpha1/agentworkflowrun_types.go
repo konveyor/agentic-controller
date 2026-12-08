@@ -100,6 +100,13 @@ type AgentWorkflowRunSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	TTLSecondsAfterFinished *int32 `json:"ttlSecondsAfterFinished,omitempty"`
+
+	// Recording controls whether this workflow's stages are recorded
+	// (ADR 0024). The controller copies it onto every stage AgentRun it
+	// creates. Unset records every stage when the controller has a sink
+	// configured.
+	// +optional
+	Recording *RecordingSpec `json:"recording,omitempty"`
 }
 
 // AgentWorkflowRunStatus defines the observed state of an AgentWorkflowRun.

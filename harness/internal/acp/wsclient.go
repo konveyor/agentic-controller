@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -44,6 +45,50 @@ type WSClient struct {
 	nextSubID      int
 	seq            int64
 	onAgentRequest func(*RPCResponse)
+
+	// observer sees the run connection's request/response traffic that
+	// notification fan-out cannot: prompts the harness issues or relays,
+	// cancellation, and the agent's asks with their outcomes (ADR 0024
+	// §6). Set once, before traffic, by the recorder.
+	observer atomic.Pointer[func(frame []byte)]
+}
+
+// observedMethods are the outbound requests and notifications the frame
+// observer sees: the human-and-harness turns of the run session. The
+// handshake (initialize, session/new) is not part of the run's narrative.
+var observedMethods = map[string]bool{
+	"session/prompt":                true,
+	"session/cancel":                true,
+	"_goose/unstable/session/steer": true,
+}
+
+// SetFrameObserver installs fn to receive a copy of every observed frame
+// on this connection: outbound session/prompt, steer and cancel, inbound
+// agent requests (permission asks, elicitations), and the responses the
+// harness sends them. fn must not block and must not retain frame past
+// the call unless it copies it.
+func (c *WSClient) SetFrameObserver(fn func(frame []byte)) {
+	if fn == nil {
+		c.observer.Store(nil)
+		return
+	}
+	c.observer.Store(&fn)
+}
+
+func (c *WSClient) observe(frame []byte) {
+	if fn := c.observer.Load(); fn != nil {
+		(*fn)(frame)
+	}
+}
+
+// Seq is the sequence number of the last notification read off the
+// connection — every notification, delivered to subscribers or dropped.
+// A subscriber whose highest received sequence is below it at the end
+// missed a final suffix.
+func (c *WSClient) Seq() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seq
 }
 
 // RawNotification is a notification frame exactly as it arrived on the
@@ -108,6 +153,7 @@ func (c *WSClient) readLoop() {
 		case resp.IsNotification():
 			c.fanOutNotification(&resp, message)
 		case resp.IsAgentRequest():
+			c.observe(message)
 			c.dispatchAgentRequest(&resp)
 		case resp.HasID():
 			c.routeResponse(&resp)
@@ -235,8 +281,20 @@ func (c *WSClient) removeNotifSink(id int) {
 // the run path never blocks on a subscriber. The returned cancel func
 // unsubscribes and closes the channel.
 func (c *WSClient) SubscribeRawNotifications(buffer int) (<-chan RawNotification, func()) {
+	ch, _, cancel := c.SubscribeRawNotificationsFrom(buffer)
+	return ch, cancel
+}
+
+// SubscribeRawNotificationsFrom is SubscribeRawNotifications that also
+// returns the sequence number of the last notification before the
+// subscription took effect, read under the same lock. A subscriber that
+// must account for every frame (the recorder) checks the first sequence
+// it receives against this baseline, and every later one against its
+// predecessor: any jump is a frame the fan-out dropped.
+func (c *WSClient) SubscribeRawNotificationsFrom(buffer int) (<-chan RawNotification, int64, func()) {
 	ch := make(chan RawNotification, buffer)
 	c.mu.Lock()
+	base := c.seq
 	c.nextSubID++
 	id := c.nextSubID
 	c.rawSubs[id] = ch
@@ -250,7 +308,7 @@ func (c *WSClient) SubscribeRawNotifications(buffer int) (<-chan RawNotification
 		}
 		c.mu.Unlock()
 	}
-	return ch, cancel
+	return ch, base, cancel
 }
 
 // SetAgentRequestHandler installs the handler for agent-initiated requests
@@ -276,6 +334,9 @@ func (c *WSClient) Notify(method string, params any) error {
 	if err != nil {
 		return fmt.Errorf("marshal notification: %w", err)
 	}
+	if observedMethods[method] {
+		c.observe(data)
+	}
 
 	return c.conn.WriteMessage(websocket.TextMessage, data)
 }
@@ -288,6 +349,9 @@ func (c *WSClient) Send(req *Request) error {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("marshal request: %w", err)
+	}
+	if observedMethods[req.Method] {
+		c.observe(data)
 	}
 
 	return c.conn.WriteMessage(websocket.TextMessage, data)
@@ -304,6 +368,9 @@ func (c *WSClient) SendResponse(id json.RawMessage, result any, rpcErr *RPCError
 	if err != nil {
 		return fmt.Errorf("marshal response: %w", err)
 	}
+	// Every response the harness sends answers an agent request: the
+	// outcome half of a recorded ask.
+	c.observe(data)
 
 	return c.conn.WriteMessage(websocket.TextMessage, data)
 }

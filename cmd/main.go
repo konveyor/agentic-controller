@@ -22,6 +22,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -29,7 +30,9 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -44,6 +47,8 @@ import (
 	konveyoriov1alpha1 "github.com/konveyor/agentic-controller/api/v1alpha1"
 	"github.com/konveyor/agentic-controller/internal/controller"
 	"github.com/konveyor/agentic-controller/internal/diagnostics"
+	"github.com/konveyor/agentic-controller/internal/recordingapi"
+	"github.com/konveyor/agentic-controller/recording"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -77,6 +82,9 @@ func main() {
 	var enableHTTP2 bool
 	var agentRunTTL time.Duration
 	var agentRunStartupDeadline time.Duration
+	var recordingSink, recordingSinkSecret, recordingBindAddr string
+	var recordingTTL, recordingReapInterval time.Duration
+	var recordingSalvage bool
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -111,6 +119,28 @@ func main() {
 			"the default. Fatal pod errors (ImagePullBackOff, CrashLoopBackOff, "+
 			"InvalidImageName, CreateContainerConfigError) fail runs immediately "+
 			"regardless. A run's own spec.startupDeadlineSeconds overrides this.")
+	flag.StringVar(&recordingSink, "recording-sink", "",
+		"Where AgentRun transcripts and logs are recorded (ADR 0024): \"hub\" for "+
+			"Konveyor Hub's bucket store, \"s3\" for an S3-compatible store, or empty to "+
+			"record nothing.")
+	flag.StringVar(&recordingSinkSecret, "recording-sink-secret", "",
+		"Secret holding the sink's endpoint and credentials, as <name> in the "+
+			"controller's namespace or <namespace>/<name>. hub: endpoint (Hub's URL), "+
+			"token (Hub buckets get/post/put/patch/delete), and optionally writerToken for runs Hub did "+
+			"not create. s3: endpoint, bucket, region, prefix, insecure, accessKeyID, "+
+			"secretAccessKey, and optionally writerAccessKeyID/writerSecretAccessKey, a "+
+			"narrower credential handed to runs.")
+	flag.DurationVar(&recordingTTL, "recording-ttl", controller.DefaultRecordingTTL,
+		"Default retention of a done recording, independent of the AgentRun's own "+
+			"lifetime. A run's spec.recording.ttlSeconds overrides it.")
+	flag.BoolVar(&recordingSalvage, "recording-salvage", true,
+		"For a recorded run whose harness died without finalizing, append the pod "+
+			"log's unrecorded tail to the recording. Salvaged content is not redacted.")
+	flag.StringVar(&recordingBindAddr, "recording-bind-address", ":8444",
+		"Address of the in-cluster recording read listener (served only when a "+
+			"sink is configured). 0 disables it.")
+	flag.DurationVar(&recordingReapInterval, "recording-reap-interval", controller.DefaultRecordingReapInterval,
+		"How often the reaper walks the sink for expired recordings.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -277,10 +307,38 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "Agent")
 		os.Exit(1)
 	}
+	// Run artifact recording (ADR 0024). Off unless a sink is named.
+	var sinks *controller.SinkProvider
+	var podLogs controller.PodLogs
+	switch recording.SinkType(recordingSink) {
+	case recording.SinkNone:
+	case recording.SinkS3, recording.SinkHub:
+		ref, err := secretRef(recordingSinkSecret)
+		if err != nil {
+			setupLog.Error(err, "Invalid --recording-sink-secret")
+			os.Exit(1)
+		}
+		sinks = controller.NewSinkProvider(recording.SinkType(recordingSink), ref, mgr.GetAPIReader())
+		clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+		if err != nil {
+			setupLog.Error(err, "Failed to build the clientset for pod logs")
+			os.Exit(1)
+		}
+		podLogs = controller.ClientsetPodLogs{Clientset: clientset}
+		setupLog.Info("Recording AgentRuns", "sink", recordingSink, "secret", ref.String(), "ttl", recordingTTL.String())
+	default:
+		setupLog.Error(nil, "Unknown --recording-sink", "value", recordingSink)
+		os.Exit(1)
+	}
+
 	agentRunReconciler := &controller.AgentRunReconciler{
 		Client:           mgr.GetClient(),
 		Scheme:           mgr.GetScheme(),
 		SkillLoaderImage: skillLoaderImage,
+		Recording:        sinks,
+		RecordingTTL:     recordingTTL,
+		RecordingSalvage: recordingSalvage,
+		PodLogs:          podLogs,
 	}
 	if agentRunTTL > 0 {
 		agentRunReconciler.DefaultTTLAfterFinished = &agentRunTTL
@@ -321,6 +379,44 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	if sinks.Configured() {
+		if err := mgr.Add(&controller.RecordingReaper{
+			Sinks:    sinks,
+			Reader:   mgr.GetAPIReader(),
+			Interval: recordingReapInterval,
+			Log:      ctrl.Log.WithName("recording-reaper"),
+		}); err != nil {
+			setupLog.Error(err, "Failed to set up the recording reaper")
+			os.Exit(1)
+		}
+		if recordingBindAddr != "0" {
+			// Beside the metrics server and behind the same filter: in-cluster,
+			// authenticated, no browser-facing surface (ADR 0024 §7).
+			srv := &recordingapi.Server{
+				BindAddress: recordingBindAddr,
+				Sinks:       sinks,
+				Client:      mgr.GetClient(),
+				PodLogs:     podLogs,
+				CertDir:     metricsCertPath,
+				CertName:    metricsCertName,
+				KeyName:     metricsCertKey,
+				TLSOpts:     tlsOpts,
+				Log:         ctrl.Log.WithName("recording-api"),
+			}
+			// Always authenticated and over TLS, whatever --metrics-secure
+			// says: this serves transcripts and logs from every namespace.
+			filter, err := filters.WithAuthenticationAndAuthorization(mgr.GetConfig(), mgr.GetHTTPClient())
+			if err != nil {
+				setupLog.Error(err, "Failed to build the recording listener's auth filter")
+				os.Exit(1)
+			}
+			srv.Filter = filter
+			if err := mgr.Add(srv); err != nil {
+				setupLog.Error(err, "Failed to set up the recording read listener")
+				os.Exit(1)
+			}
+		}
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -337,4 +433,29 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+// serviceAccountNamespaceFile names the controller's own namespace.
+const serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// secretRef parses --recording-sink-secret: <namespace>/<name>, or <name>
+// in the controller's own namespace (POD_NAMESPACE, else the service
+// account's).
+func secretRef(v string) (types.NamespacedName, error) {
+	if v == "" {
+		return types.NamespacedName{}, fmt.Errorf("a sink needs --recording-sink-secret")
+	}
+	if ns, name, ok := strings.Cut(v, "/"); ok {
+		return types.NamespacedName{Namespace: ns, Name: name}, nil
+	}
+	ns := os.Getenv("POD_NAMESPACE")
+	if ns == "" {
+		b, err := os.ReadFile(serviceAccountNamespaceFile)
+		if err != nil {
+			return types.NamespacedName{}, fmt.Errorf(
+				"cannot determine the controller's namespace; use <namespace>/<name>: %w", err)
+		}
+		ns = strings.TrimSpace(string(b))
+	}
+	return types.NamespacedName{Namespace: ns, Name: v}, nil
 }
