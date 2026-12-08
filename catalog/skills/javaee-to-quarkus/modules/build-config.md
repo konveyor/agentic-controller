@@ -31,6 +31,8 @@ Also remove `maven-war-plugin` from `<build><plugins>`.
 
 ### Add Quarkus BOM
 
+Use version 3.8.4, here and for the plugin below. This skill is written against that release: the extension names, `references/dependency-map.md` and the API rules in later phases are checked against it. Do not pick a newer version, even one you know exists.
+
 ```xml
 <dependencyManagement>
     <dependencies>
@@ -90,6 +92,27 @@ Key examples:
 
 Do NOT add extensions speculatively — only add what the source code needs.
 
+### Remove the libraries the extensions replace
+
+When an extension replaces a library the app declared, remove that library's dependency. If another dependency still needs the library, keep it but delete its `<version>`, so the BOM picks a version that works with Quarkus. An old explicit version overrides the BOM and breaks the Quarkus build even when the code compiles.
+
+```xml
+<!-- Before -->
+<dependency>
+    <groupId>org.flywaydb</groupId>
+    <artifactId>flyway-core</artifactId>
+    <version>4.1.2</version>
+</dependency>
+
+<!-- After: quarkus-flyway brings flyway-core at the version Quarkus needs -->
+<dependency>
+    <groupId>io.quarkus</groupId>
+    <artifactId>quarkus-flyway</artifactId>
+</dependency>
+```
+
+The same goes for Hibernate, RESTEasy, Jackson, SmallRye and any other library `references/dependency-map.md` maps to an extension.
+
 3. Run the build gate
 
 ## Build gate
@@ -99,5 +122,6 @@ Before you commit, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` (se
 Common issues:
 - Missing Quarkus extensions for dependencies the app uses
 - An artifact or version that does not exist (check-compile lists it as unresolved): use the one in `references/dependency-map.md`
-- Version conflicts between old Java EE JARs and Quarkus-managed dependencies
+- Version conflicts between old Java EE JARs and Quarkus-managed dependencies: remove the old JAR, or its `<version>` (see above)
+- The Quarkus plugin fails to load (`No implementation for ... was bound`, `A required class was missing while executing io.quarkus...`): the pom's Quarkus version or an old pinned library is wrong, not the Maven install. Check the BOM and plugin are 3.8.4 and no replaced library keeps an explicit version
 - `maven-war-plugin` left in pom.xml after packaging change

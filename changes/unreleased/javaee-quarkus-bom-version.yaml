@@ -1,0 +1,6 @@
+kind: enhancement
+description: >
+  The javaee-to-quarkus skill now requires the Quarkus 3.8.4 BOM it is written
+  against, removes the libraries that Quarkus extensions replace (such as an
+  old pinned `flyway-core`), and tells the agent that a Quarkus plugin failure
+  in `mvn package` means the pom is wrong, not the Maven install.

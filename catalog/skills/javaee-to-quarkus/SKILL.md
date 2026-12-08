@@ -59,6 +59,8 @@ After each phase, and before you commit it, run `/opt/skills/javaee-to-quarkus/s
 | App Config, EJB to CDI, Messaging, Lifecycle | there are no errors in the files the phase changed |
 | Cleanup | the whole build passes: `check-compile --all` reports nothing |
 
+If the code compiles but `mvn package` fails inside the Quarkus plugin (`No implementation for ... was bound`, `A required class was missing while executing io.quarkus...`), the Maven install is fine: the pom is wrong. The Quarkus BOM and plugin must be 3.8.4, and a library an extension replaces must not keep its own `<version>` (see `modules/build-config.md`). Fix the pom; do not inspect the Maven cache or download plugin jars.
+
 Never make an earlier phase's leftovers compile by stubbing or commenting code out, or by adding Java EE API dependencies back: `javaee-api`, `jakarta.jakartaee-api`, `jboss-*-api_*_spec`, or single-spec jars such as `jakarta.jms-api`, `jakarta.xml.bind-api` and `jakarta.activation-api`. Either undoes the migration. When code needs one of those APIs, add the Quarkus extension that `references/dependency-map.md` names for it. If the gate still fails on your own changes and you cannot fix them, stop and report to the user.
 
 Without the script, approximate it: `mvn -q validate dependency:resolve` must pass after every phase, and judge `mvn compile` errors only in the files the phase changed.
