@@ -5,7 +5,7 @@ description: "Defines native skill discovery, always-loaded rules, and how the l
 status: proposed
 status_note: "Refines ADR 0007's prompt-assembly step and supersedes ADR 0001's runtime-discovery claim; ADR 0007's other decisions stand."
 date: "2026-08-11"
-last_updated: "2026-08-31"
+last_updated: "2026-12-08"
 authors:
   - "Fabian von Feilitzsch"
 last_reviewed: "2026-08-31"
@@ -20,6 +20,15 @@ review_note: "Native skill discovery, always-loaded rules, and the loader metada
 assembly are implemented. The shipped catalog now lives under
 `catalog/skills`; references to the former `skills/plan` paths below are
 historical and are reconciled by the catalog-layout ADR.
+
+**Update (2026-12-08):** Which SkillCards a run receives can now depend on
+its model. An Agent's `skillCards` entry may name `tiers`; the controller
+stages that card only when the run's Gateway declares one of them in
+`spec.model.tier`. An entry with no `tiers` applies to every run, and a
+Gateway with no tier gets only those. Loading itself is unchanged: a tiered
+card that is staged loads like any other, by its `type`. This lets one Agent
+carry guidance only a small model needs, such as not reading a whole skill
+while planning, without putting it in a frontier model's prompt (#377).
 
 ## Context
 

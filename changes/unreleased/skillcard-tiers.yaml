@@ -1,0 +1,6 @@
+kind: feature
+description: >
+  An Agent's SkillCard reference can name model tiers (`tiers: [efficient]`),
+  and a run loads that card only when its Gateway declares one of them in
+  `spec.model.tier`, so one Agent can carry guidance that only small models
+  need. References without tiers, and Agents that use none, behave as before.

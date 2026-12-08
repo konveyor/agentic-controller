@@ -36,7 +36,9 @@ ADR 0015.
 **Gateway** — An LLM service endpoint serving exactly one provider/model
 combination. Each Gateway declares a provider type (e.g. `anthropic`,
 `openai`, `gcp-vertex-ai`), an endpoint, credentials, and a single model
-with context window size and optional tier label. The provider type is
+with context window size and optional tier label (for example `efficient` or
+`premium`). An Agent's SkillCard reference can name tiers, and a run loads
+that card only when its Gateway declares one of them. The provider type is
 injected as `KONVEYOR_LLM_PROVIDER` so the harness can map credentials
 to provider-specific env vars (e.g. `ANTHROPIC_API_KEY`). The controller
 verifies connectivity on create/update. Gateway is Konveyor's model-selection
