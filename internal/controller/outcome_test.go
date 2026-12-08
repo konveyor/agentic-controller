@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -614,5 +615,15 @@ func TestInitFailureMessageIgnoresCleanAndAgentOutcomes(t *testing.T) {
 	succeeded := meta.FindStatusCondition(run.Status.Conditions, konveyoriov1alpha1.AgentRunConditionSucceeded)
 	if succeeded == nil || succeeded.Message != testNotAGitRepoMessage {
 		t.Errorf("Succeeded = %+v, want the agent's own message", succeeded)
+	}
+}
+
+// The loader's termination message is a log tail, so the line that closes it
+// is the one reported, and trailing blank lines do not hide it.
+func TestInitFailureMessageUsesLastNonEmptyLine(t *testing.T) {
+	pod := initFailedPod("p", 1, "Error", "fetching skill foo\nclone failed: auth\nsources: a, b\n\n")
+	want := fmt.Sprintf("init container %q failed with exit code 1: sources: a, b", skillLoaderContainerName)
+	if got := initFailureMessage(pod); got != want {
+		t.Errorf("initFailureMessage() = %q, want %q", got, want)
 	}
 }

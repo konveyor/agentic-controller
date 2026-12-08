@@ -1927,6 +1927,19 @@ func recordsTermination(pod *corev1.Pod) bool {
 	return agentContainerTermination(pod) != nil || failedInitContainer(pod) != nil
 }
 
+// lastNonEmptyLine returns the last line of s that has text on it, trimmed.
+// The loader's message is a log tail, so its closing "sources: ..." line can
+// follow the line that says what went wrong.
+func lastNonEmptyLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
 // initFailureMessage describes a failed init container for the run's
 // Succeeded condition: the container, its exit code, and the last line it
 // left in its termination message (or the kubelet's reason when it left
@@ -1938,7 +1951,7 @@ func initFailureMessage(pod *corev1.Pod) string {
 	}
 	term := cs.State.Terminated
 	message := fmt.Sprintf("init container %q failed with exit code %d", cs.Name, term.ExitCode)
-	detail := strings.TrimSpace(term.Message)
+	detail := lastNonEmptyLine(term.Message)
 	if detail == "" {
 		detail = term.Reason
 	}
