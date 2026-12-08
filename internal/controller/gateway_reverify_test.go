@@ -178,10 +178,11 @@ func TestGatewayKeepsOtherSettledVerdicts(t *testing.T) {
 	}
 }
 
-// A probe that fails the same way again has to restart the wait. The Ready
-// condition keeps its transition time while Status stays False, so without
-// stamping it the next reconcile would see an old timestamp and probe again
-// straight away, in a loop.
+// A probe that fails the same way again has to restart the wait without
+// touching the Ready condition's transition time. The wait is measured from
+// lastProbeTime, so the next reconcile does not probe again straight away,
+// and an alert on "Ready=False for N minutes" still sees how long the
+// Gateway has really been down.
 func TestUnreachableOutcomeRestartsTheReprobeWait(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	gateway, secret := reverifyFixture(reasonVerifying, old)
@@ -229,7 +230,35 @@ func TestUnreachableOutcomeRestartsTheReprobeWait(t *testing.T) {
 	if ready == nil || ready.Reason != reasonEndpointUnreachable {
 		t.Fatalf("Ready = %+v, want reason %s", ready, reasonEndpointUnreachable)
 	}
-	if age := time.Since(ready.LastTransitionTime.Time); age > time.Minute {
-		t.Errorf("Ready transition time is %v old, want it stamped when the probe finished", age)
+	if fetched.Status.LastProbeTime == nil {
+		t.Fatal("lastProbeTime not set after the probe finished")
+	}
+	if age := time.Since(fetched.Status.LastProbeTime.Time); age > time.Minute {
+		t.Errorf("lastProbeTime is %v old, want it stamped when the probe finished", age)
+	}
+	// The Gateway has been down since the first probe; a retry that fails
+	// the same way is not a transition.
+	if !ready.LastTransitionTime.Time.Equal(old.Truncate(time.Second)) {
+		t.Errorf("lastTransitionTime moved to %v on an unchanged status, want %v", ready.LastTransitionTime, old)
+	}
+}
+
+// The wait runs from lastProbeTime when it is set, even if the condition
+// went False long ago.
+func TestReprobeWaitFollowsLastProbeTime(t *testing.T) {
+	gateway, secret := reverifyFixture(reasonEndpointUnreachable, time.Now().Add(-24*time.Hour))
+	probed := metav1.NewTime(time.Now().Add(-gatewayReverifyInterval / 4))
+	gateway.Status.LastProbeTime = &probed
+	r, c := reverifyReconciler(t, gateway, secret)
+
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Errorf("RequeueAfter = %v, want a wait since the last probe was recent", res.RequeueAfter)
+	}
+	if got := len(verificationJobs(t, c)); got != 0 {
+		t.Errorf("verification Jobs = %d, want none", got)
 	}
 }

@@ -95,6 +95,13 @@ type GatewayStatus struct {
 	// +optional
 	VerifiedCredentialHash string `json:"verifiedCredentialHash,omitempty"`
 
+	// LastProbeTime is when the most recent connectivity probe finished.
+	// The controller measures the wait before probing an unreachable
+	// endpoint again from this time, which keeps the Ready condition's
+	// lastTransitionTime reserved for real status changes.
+	// +optional
+	LastProbeTime *metav1.Time `json:"lastProbeTime,omitempty"`
+
 	// Conditions represent the latest available observations of the
 	// Gateway's state.
 	// +optional

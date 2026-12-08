@@ -260,7 +260,13 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if readyCond.Reason != reasonEndpointUnreachable {
 			return ctrl.Result{}, nil
 		}
-		if wait := gatewayReverifyInterval - time.Since(readyCond.LastTransitionTime.Time); wait > 0 {
+		// Gateways settled before lastProbeTime existed fall back to the
+		// transition time.
+		probedAt := readyCond.LastTransitionTime.Time
+		if gateway.Status.LastProbeTime != nil {
+			probedAt = gateway.Status.LastProbeTime.Time
+		}
+		if wait := gatewayReverifyInterval - time.Since(probedAt); wait > 0 {
 			return ctrl.Result{RequeueAfter: wait}, nil
 		}
 	}
@@ -325,16 +331,12 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			Reason:             reason,
 			Message:            message,
 		})
-		if reason == reasonEndpointUnreachable {
-			// SetStatusCondition only moves the transition time when Status
-			// flips, and a retried probe stays False. The reprobe wait in
-			// step 2b is measured from this time, so stamp it here or an
-			// old value would send the Gateway straight back to a new probe,
-			// again and again.
-			if cond := meta.FindStatusCondition(gateway.Status.Conditions, ConditionTypeReady); cond != nil {
-				cond.LastTransitionTime = metav1.Now()
-			}
-		}
+		// The reprobe wait in step 2b is measured from here, not from the
+		// Ready condition: a retried probe that stays False is not a
+		// transition, so lastTransitionTime must keep the time the Gateway
+		// first went down.
+		probed := metav1.Now()
+		gateway.Status.LastProbeTime = &probed
 
 		// Clean up the completed Job.
 		if err := r.Delete(ctx, &job, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
