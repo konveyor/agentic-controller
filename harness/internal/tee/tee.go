@@ -342,6 +342,16 @@ func (s *Server) run() (*acp.WSClient, string) {
 	return s.runWS, s.runSessionID
 }
 
+// Watched reports whether a human is watching the run: a viewer is
+// attached and has not gone quiet (an ask timed out with no sign of life
+// since). The supervisor advises a watched run and acts on an unwatched
+// one (#383).
+func (s *Server) Watched() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.stopped && len(s.viewers) > 0 && s.responsive.Load()
+}
+
 // SetRunActive records whether the harness's own prompt is in flight.
 // While active, a viewer session/prompt against the run session is
 // rejected with the same guidance goose gives for a concurrent prompt on

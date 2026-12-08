@@ -564,9 +564,13 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		}
 	})
 	// The supervisor (#383): on efficient-tier models, watch the primary
-	// prompt's tool calls for loops. Each pattern is steered once; if the
-	// agent keeps going, the turn is stopped and the handoff below
-	// commits the work. It ignores the handoff prompt's own calls.
+	// prompt's tool calls for loops. The person watching is the
+	// supervisor: while a viewer is attached it only advises them (the
+	// pattern and a suggested steer, as a notice) and leaves steering and
+	// cancelling to them. With nobody watching — an unattended pipeline
+	// run — it acts: each pattern is steered once, and if the agent keeps
+	// going the turn is stopped and the handoff below commits the work.
+	// It ignores the handoff prompt's own calls.
 	var primaryDone atomic.Bool
 	if cfg.Supervisor {
 		sup := supervisor.New()
@@ -575,7 +579,20 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 			if primaryDone.Load() {
 				return
 			}
-			switch d := sup.Observe(tc.Title, tc.RawInput); d.Kind {
+			d := sup.Observe(tc.Title, tc.RawInput)
+			if d.Kind != supervisor.None && teeSrv != nil && teeSrv.Watched() {
+				switch d.Kind {
+				case supervisor.Steer:
+					logging.Warn("supervisor (%s): advising the viewer — %s", d.Rule, d.Message)
+					emitNotice("supervisor (%s) — suggested steer: %s", d.Rule, d.Message)
+				case supervisor.Stop:
+					logging.Warn("supervisor (%s): advising the viewer to stop — %s", d.Rule, d.Message)
+					emitNotice("supervisor (%s) — suggests stopping this run: %s. Cancel to stop it; "+
+						"the agent will commit its work and write a handoff first", d.Rule, d.Message)
+				}
+				return
+			}
+			switch d.Kind {
 			case supervisor.Steer:
 				logging.Warn("supervisor (%s): steering — %s", d.Rule, d.Message)
 				emitNotice("supervisor (%s): %s", d.Rule, d.Message)

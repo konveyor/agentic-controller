@@ -88,10 +88,11 @@ type Config struct {
 	// GatewayTier is the run's Gateway tier (KONVEYOR_GATEWAY_TIER, e.g.
 	// "efficient" or "premium"; ADR 0014). Empty when the Gateway names none.
 	GatewayTier string
-	// Supervisor: watch the primary prompt's tool calls for loops, steer
-	// the agent once per pattern, and stop the turn (then the handoff) if
-	// it keeps going (internal/supervisor, #383). On for the efficient
-	// tier; HARNESS_SUPERVISOR=on|off overrides either way.
+	// Supervisor: watch the primary prompt's tool calls for loops
+	// (internal/supervisor, #383). With a viewer attached it only advises
+	// them; with nobody watching it steers the agent once per pattern and
+	// stops the turn (then the handoff) if it keeps going. On for the
+	// efficient tier; HARNESS_SUPERVISOR=on|off overrides either way.
 	Supervisor bool
 	// HITLAsk: the agent gets an ask_user tool (the harness's own stdio
 	// MCP server) whose questions reach attached viewers as

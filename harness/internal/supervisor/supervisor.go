@@ -5,9 +5,12 @@
 // file until the context overflows, or digging through jars and the Maven
 // cache instead of fixing the project (#383).
 //
-// The package only decides. The harness acts: a Steer decision becomes an
-// ACP steer into the active turn, and a Stop decision cancels the turn so
-// the handoff prompt can commit the work. Each rule steers once per key;
+// The package only decides. The person watching the run is the
+// supervisor, so while a viewer is attached the harness only passes the
+// decision on to them as advice. With nobody watching (an unattended
+// pipeline run) the harness acts: a Steer decision becomes an ACP steer
+// into the active turn, and a Stop decision cancels the turn so the
+// handoff prompt can commit the work. Each rule steers once per key;
 // a rule that keeps firing after its steer stops the run. After a Stop,
 // every call returns no action.
 package supervisor
