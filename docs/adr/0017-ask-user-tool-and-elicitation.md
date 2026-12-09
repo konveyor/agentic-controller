@@ -4,7 +4,7 @@ title: "In-turn human questions via the ask_user tool and ACP elicitation"
 description: "Defines the ask_user MCP tool and ACP elicitation path for interactive human questions during an AgentRun."
 status: proposed
 date: "2026-08-20"
-last_updated: "2026-11-02"
+last_updated: "2026-12-08"
 authors: []
 last_reviewed: "2026-08-31"
 implementation_status: in-sync
@@ -53,6 +53,21 @@ beside the enum so a viewer can render it as the default. It is additive
 and no part of this ADR's decisions changes — a question without it
 behaves exactly as today, and the gate stays fail-closed. Neither this
 nor the longer question timeout is implemented.
+
+**Update (2026-12-08):** An unanswered question no longer strands the
+work. When the HITL gate cancels the turn, the harness now sends a
+one-shot handoff prompt before it finalizes: commit the work and write
+`.konveyor/handoff.md` with the question, its options and the
+recommended one under `Open questions`, without asking again. The gate
+stays fail-closed — the run still fails, exit 1 — so this changes what is
+left on the branch, not the outcome: the open question is there for a
+human to answer in git, which is ADR 0023's record-plus-stage-boundary
+path without each stage having to commit its own record first.
+`HARNESS_HITL_CANCEL_HANDOFF=off` turns it off, with the viewer-cancel
+handoff. Separately, the efficient-tier supervisor (#383) uses Decision
+6: on a watched run with the tool mounted, when it sees the agent going
+in circles it steers it to pause and check in, which the guideline turns
+into a blocking `ask_user` question for the human.
 
 ## Context
 
