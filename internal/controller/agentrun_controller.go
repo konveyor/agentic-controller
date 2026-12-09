@@ -1103,6 +1103,12 @@ func (r *AgentRunReconciler) buildEnvVars(
 			corev1.EnvVar{Name: "KONVEYOR_LLM_ENDPOINT", Value: gateway.Spec.Endpoint},
 			corev1.EnvVar{Name: "KONVEYOR_LLM_MODEL", Value: gateway.Spec.Model.Name},
 		)
+		// The Gateway's model tier, so the harness can adapt to the model
+		// it drives (e.g. extra scaffolding for an efficient-tier model).
+		// Set only when the Gateway declares one.
+		if tier := gateway.Spec.Model.Tier; tier != "" {
+			env = append(env, corev1.EnvVar{Name: "KONVEYOR_GATEWAY_TIER", Value: tier})
+		}
 
 		// Mount the gateway's credential Secret. A single-key
 		// credentialRef is a bearer-token-style credential injected as
