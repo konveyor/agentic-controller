@@ -12,7 +12,7 @@
 # when pom.xml changes. Run it from inside the project. Needs bash, git, mvn and a JDK 11+.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
+[ -f pom.xml ] || cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
 [ -f pom.xml ] || { echo "find-class: no pom.xml in $(pwd)" >&2; exit 2; }
 
 key=$( { pwd; cat pom.xml; } | cksum | cut -d' ' -f1)
