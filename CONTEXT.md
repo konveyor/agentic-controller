@@ -319,8 +319,8 @@ ignores.
 **Push Record** — What a run left on the target branch, kept under the
 `push` key of the termination blob (#129): `pushed` (the remote branch
 holds commits this run put there, and the record names its tip),
-`noChanges` (the run left no commits on the branch, so the final push
-sent nothing) or `failed` (the final push returned an error). It also carries the branch, the
+`noChanges` (this run added no commits to the branch, so the final push
+sent nothing; commits from an earlier stage or run can still be there) or `failed` (the final push returned an error). It also carries the branch, the
 commit the run started from, and how many commits the run added when
 that could be counted. It is the plan ladder's closing rung kept after
 the pod is gone, and the rung is built from it, so a viewer and a
@@ -331,7 +331,8 @@ success is ADR 0020's open question, and this is the fact it turns on.
 The controller does not read it.
 _Avoid_: reading an absent record as `noChanges` — absent means the
 run ended before its push, or the harness predates the record; reading
-any status but `pushed` as work on the branch.
+any status but `pushed` as work from this run on the branch; reading
+`noChanges` as an empty branch.
 
 **Interrogation Record** — The committed file an Interrogation
 produces, `.konveyor/interrogation.md`: one block per decision carrying

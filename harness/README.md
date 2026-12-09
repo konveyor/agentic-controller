@@ -304,8 +304,10 @@ moved the remote.
 
 Three rules for a consumer:
 
-- **Only `pushed` means there is work on the branch.** An absent section, or a
-  status you do not recognise, does not.
+- **Only `pushed` means this run put work on the branch.** An absent section,
+  or a status you do not recognise, does not. Nor does `noChanges` mean the
+  branch is empty: a later workflow stage, or a rerun onto a target branch that
+  already exists, starts from the remote tip, so earlier commits can be there.
 - **Absent means unknown, present means measured.** The section is absent when
   the run ended before its final push (a setup failure) and from a harness that
   predates it. `"commits": 0` is a count; a missing `commits` is not.
