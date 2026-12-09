@@ -1,0 +1,6 @@
+kind: bugfix
+description: >
+  Make the javaee-to-quarkus skill's build gate phase-aware, so an agent no longer
+  has to make the whole project compile after every phase, ship a check-compile
+  script that reports only the errors a phase owns, and use the Quarkus 3.8 names
+  of the REST extensions so the generated pom.xml resolves.

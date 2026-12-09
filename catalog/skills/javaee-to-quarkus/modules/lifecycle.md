@@ -67,6 +67,8 @@ org.wildfly.*            → REMOVE
 
 ## Build gate
 
-Run `mvn compile`. Common issues:
+Before you commit, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` (see the build gate in `SKILL.md`): there must be no errors in the files this phase changed. Errors in classes that later phases migrate are expected; leave them.
+
+Common issues in this phase's files:
 - `ClassNotFoundException weblogic.*` — delete the weblogic stub directory
 - Missing Quarkus lifecycle event imports

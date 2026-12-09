@@ -1,0 +1,113 @@
+#!/bin/bash
+# find-class: say where a class really lives before you write an import or a call to it.
+#
+#   find-class DataSource            classes named DataSource in the JDK and on the project's classpath
+#   find-class jakarta.sql           classes in that package, or "no such package"
+#   find-class -m javax.sql.DataSource
+#                                    the public methods and fields of one class (javap)
+#   find-class --index               build the index if needed and print its path (check-compile uses it)
+#
+# The index covers packages the JDK exports and every jar `mvn dependency:build-classpath` lists for
+# the project. It is cached per pom.xml under ${TMPDIR:-/tmp}, never in the repository, and rebuilt
+# when pom.xml changes. Run it from inside the project. Needs bash, git, mvn and a JDK 11+.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+[ -f pom.xml ] || cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
+[ -f pom.xml ] || { echo "find-class: no pom.xml in $(pwd)" >&2; exit 2; }
+
+key=$( { pwd; cat pom.xml; } | cksum | cut -d' ' -f1)
+cache=${TMPDIR:-/tmp}/find-class-$key
+index=$cache/index.tsv
+
+build_index() {
+  mkdir -p "$cache" || return 1
+  local cp=$cache/classpath.txt
+  # A classpath that cannot be resolved still leaves the JDK half of the index, which is what
+  # catches renamed Java SE packages (jakarta.sql and the like).
+  mvn -B -q -o dependency:build-classpath -Dmdep.outputFile="$cp" >/dev/null 2>&1 ||
+    mvn -B -q dependency:build-classpath -Dmdep.outputFile="$cp" >/dev/null 2>&1 ||
+    : >"$cp"
+  java "$here/ClassIndex.java" "$cp" >"$index.tmp" 2>"$cache/index.err" && mv "$index.tmp" "$index"
+}
+[ -s "$index" ] || build_index || { echo "find-class: could not build the class index (see $cache/index.err)" >&2; exit 2; }
+
+# Classes with a simple name, best first, as "a.b.Name (where)". Internal and implementation
+# packages are never what code should import. A class in a package named like the one it was looked
+# for in comes first (jakarta.sql -> javax.sql), then the JDK, then the APIs a Quarkus application
+# normally imports.
+rank() {
+  awk -F'\t' -v n="$1" -v want="${2##*.}" '
+    $1 != n || $2 ~ /\.(internal|impl|pool|shaded|deployment)\./ { next }
+    { p = $2; sub(/\.[^.]*$/, "", p); last = p; sub(/.*\./, "", last)
+      s = (want != "" && last == want) * 8 + ($3 == "jdk") * 4 + ($2 ~ /^(java|jakarta|io\.quarkus|org\.eclipse\.microprofile)\./) * 2
+      print s "\t" $2 " (" $3 ")" }' "$index" | sort -t$'\t' -k1,1nr -s | cut -f2
+}
+
+# Packages that exist and end like a missing one, best first: the same name under another root
+# (javax.inject -> jakarta.inject, jakarta.sql -> javax.sql) before anything that merely ends alike.
+packages_like() {
+  local rest=${1#*.}
+  awk -F'\t' -v rest="$rest" '
+    { p = $2; sub(/\.[^.]*$/, "", p)
+      if (p ~ /\.(internal|impl|pool|shaded|deployment)(\.|$)/) next
+      root = p; sub(/\..*/, "", root)
+      if (p == root "." rest) s = 8 + ($3 == "jdk") * 4
+      else if (substr(p, length(p) - length(rest)) == "." rest) s = 1 + ($3 == "jdk") * 4
+      else next
+      if (s > best[p]) best[p] = s }
+    END { for (p in best) print best[p] "\t" p }' "$index" | sort -t$'\t' -k1,1nr -k2 | cut -f2
+}
+
+case "${1:-}" in
+  --packages)
+    packages_like "${2:-}"
+    ;;
+  --index)
+    echo "$index"
+    ;;
+  --rank)
+    rank "${2:-}" "${3:-}"
+    ;;
+  -m)
+    cls=${2:?usage: find-class -m <fully.qualified.ClassName>}
+    if ! awk -F'\t' -v c="$cls" '$2 == c { found = 1 } END { exit !found }' "$index"; then
+      echo "No class $cls exists in the JDK or on this project's classpath."
+      echo "Look it up by simple name instead: find-class ${cls##*.}"
+      exit 1
+    fi
+    # javap wants Outer$Inner; the index spells it Outer.Inner. Try the name as given first.
+    bin=$cls
+    cp=$(cat "$cache/classpath.txt" 2>/dev/null)
+    while ! javap -public -cp "${cp:-.}" "$bin" >"$cache/javap.out" 2>/dev/null; do
+      case $bin in *.*) bin=$(sed -E 's/\.([^.]*)$/$\1/' <<<"$bin") ;; *) break ;; esac
+      [[ $bin == *'$'*'$'*'$'* ]] && break
+    done
+    if [ -s "$cache/javap.out" ]; then cat "$cache/javap.out"; else echo "javap could not read $cls"; exit 1; fi
+    ;;
+  "" | -h | --help)
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    q=$1
+    if [[ $q == *.* ]]; then
+      # A package: list some of its classes.
+      hits=$(awk -F'\t' -v p="$q." 'index($2, p) == 1 && substr($2, length(p) + 1) !~ /\./ { print $2 "\t" $3 }' "$index")
+      if [ -z "$hits" ]; then
+        echo "No package $q exists in the JDK or on this project's classpath."
+        alt=$(packages_like "$q" | head -5 | sed 's/^/  /')
+        [ -n "$alt" ] && { echo "Packages with that name that do exist:"; echo "$alt"; }
+        exit 1
+      fi
+      echo "Package $q has $(grep -c . <<<"$hits") classes, for example:"
+      head -25 <<<"$hits" | awk -F'\t' '{ printf "  %s  (%s)\n", $1, $2 }'
+    else
+      hits=$(rank "$q" "")
+      if [ -z "$hits" ]; then
+        echo "No class named $q exists in the JDK or on this project's classpath."
+        echo "It may need a Quarkus extension (see references/dependency-map.md); do not invent one."
+        exit 1
+      fi
+      head -25 <<<"$hits"
+    fi
+    ;;
+esac
