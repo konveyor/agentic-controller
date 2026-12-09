@@ -49,14 +49,14 @@ The phases migrate the application in stages, so between phases the project is m
 
 After each phase, and before you commit it, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` from the project root. That is where the agentic controller installs this skill; elsewhere, run `scripts/check-compile` from this skill's directory on disk. Some runtimes show skill files to their file tools under a virtual path such as `/skills/...`, which the shell cannot run. The script builds the project and reports only what the current phase owns:
 
-- compile errors in files changed since the last commit
+- compile errors in files changed since the last commit, and errors anywhere that name a class deleted since then (deleting a class breaks its callers, and fixing them is the deleting phase's job)
 - dependencies Maven cannot resolve (that artifact or version does not exist: use the one `references/dependency-map.md` names, do not guess another)
 - otherwise `NOTHING TO FIX IN YOUR CHANGES`: commit the phase, even though other files still fail
 
 | Phase | The gate passes when |
 |---|---|
 | Build Config | every dependency resolves; compile errors in Java sources are expected |
-| App Config, EJB to CDI, Messaging, Lifecycle | there are no errors in the files the phase changed |
+| App Config, EJB to CDI, Messaging, Lifecycle | there are no errors in the files the phase changed, or naming a class it deleted |
 | Cleanup | the whole build passes: `check-compile --all` reports nothing |
 
 If the code compiles but `mvn package` fails inside the Quarkus plugin (`No implementation for ... was bound`, `A required class was missing while executing io.quarkus...`), the Maven install is fine: the pom is wrong. The Quarkus BOM and plugin must use the same version (3.8.4 unless the run names another), and a library an extension replaces must not keep its own `<version>` (see `modules/build-config.md`). Fix the pom; do not inspect the Maven cache or download plugin jars.
