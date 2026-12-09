@@ -236,6 +236,11 @@ var (
 	verifyShellOperator = regexp.MustCompile(`&&|\|\||\$\(`)
 )
 
+// verifyShellChars mark the text after a leading code span as more command
+// rather than a remark about it: a list, a pipe, a background job or a
+// redirection.
+const verifyShellChars = ";|&<>"
+
 // verifyProseLabels are the Verification labels that name manual steps
 // rather than a command. The plan skill's Blackbox line is specified as
 // "steps to start the app and verify key business flows still work" —
@@ -866,7 +871,9 @@ func classifyVerifyItem(label, value string) planStep {
 // `mvn package` and then `java -jar target/app.jar` names two commands, and
 // picking one would skip the other — a pass over a check that never ran, the
 // worse way for this parser to be wrong (see verifyLooksLikeProse). Such a
-// value is left whole, so it still runs and fails loudly.
+// value is left whole, so it still runs and fails loudly. The same goes for a
+// span followed by shell (`mvn package` && ./smoke.sh): the text after it is
+// more command, not a remark, and dropping it would skip the smoke check.
 func verifyUnwrapMarkdown(value string) string {
 	value = strings.TrimSpace(value)
 	// Leading emphasis left over from the label: `**`, `__`, `*` or `_`
@@ -904,7 +911,7 @@ func verifyUnwrapMarkdown(value string) string {
 			continue
 		}
 		code, rest := strings.TrimSpace(value[n:j]), value[k:]
-		if code == "" || strings.Contains(rest, "`") {
+		if code == "" || strings.Contains(rest, "`") || strings.ContainsAny(rest, verifyShellChars) {
 			return value
 		}
 		return code

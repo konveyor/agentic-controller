@@ -639,6 +639,17 @@ func TestVerifyUnwrapMarkdown(t *testing.T) {
 			"`mvn package` then `java -jar target/app.jar`",
 			"`mvn package` then `java -jar target/app.jar`",
 		},
+		{
+			// The text after the span is more command: dropping it would
+			// skip the smoke check and pass without it.
+			"code span then && stays whole",
+			"`mvn package` && ./smoke.sh",
+			"`mvn package` && ./smoke.sh",
+		},
+		{"code span then || stays whole", "`mvn test` || cat target/surefire-reports/*.txt", "`mvn test` || cat target/surefire-reports/*.txt"},
+		{"code span then ; stays whole", "`mvn package`; ./smoke.sh", "`mvn package`; ./smoke.sh"},
+		{"code span then a pipe stays whole", "`mvn test` | tee test.log", "`mvn test` | tee test.log"},
+		{"code span then a redirect stays whole", "`mvn test` > test.log", "`mvn test` > test.log"},
 		{"unclosed code span stays whole", "`mvn package", "`mvn package"},
 		{"empty code span stays whole", "`` (nothing)", "`` (nothing)"},
 		// Not Markdown: a command that starts with a glob character or uses
