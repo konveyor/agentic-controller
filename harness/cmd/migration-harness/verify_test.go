@@ -188,6 +188,20 @@ func TestParsePlanVerification(t *testing.T) {
 			},
 		},
 		{
+			// A local-model run's plan: the colon inside the bold, a code
+			// span followed by a remark, and a bold-colon `none`. Each value
+			// used to reach `sh -c` with its Markdown attached.
+			name: "bold-colon labels and remarks after a code span",
+			content: "## Verification\n- **Build:** `mvn clean package`\n" +
+				"- **Test:** `mvn test` (if tests exist).\n- **Lint:** none\n",
+			wantFound: true,
+			wantSteps: []planStep{
+				{Label: "Build", Command: "mvn clean package"},
+				{Label: "Test", Command: "mvn test"},
+				{Label: "Lint", Skip: "the plan names no command here"},
+			},
+		},
+		{
 			// The plan skill's template is literally `<build command, …>`;
 			// handing that to a shell would invent a failure.
 			name:      "unfilled template placeholders are skipped, not run",
@@ -583,6 +597,76 @@ func TestRunPlanVerificationRunsAChecksQuotedPunctuation(t *testing.T) {
 	}
 }
 
+// TestRunPlanVerificationReadsTheCommandOutOfItsMarkdown runs the two lines
+// real plans wrote on a local-model run: the bold-colon label and a code span
+// with a remark after it. Both went to `sh -c` as written and recorded a
+// failure (`README.md: command not found`, `syntax error near unexpected
+// token `if'`) for commands that pass.
+func TestRunPlanVerificationReadsTheCommandOutOfItsMarkdown(t *testing.T) {
+	requireShell(t)
+	dir, repo := writePlan(t, "## Verification\n- **Build:** `true`\n"+
+		"- Test: `true` (if tests exist).\n")
+
+	v := runPlan(context.Background(), dir, repo, time.Minute, newRedactor())
+
+	if v.Status != verificationPassed {
+		t.Fatalf("status = %q (reason %q), want %q", v.Status, v.Reason, verificationPassed)
+	}
+	for i, c := range v.Commands {
+		if c.Command != "true" {
+			t.Errorf("command %d ran %q, want %q", i, c.Command, "true")
+		}
+	}
+}
+
+func TestVerifyUnwrapMarkdown(t *testing.T) {
+	cases := []struct{ name, value, want string }{
+		{"plain command", "mvn clean package", "mvn clean package"},
+		{"whole value a code span", "`mvn -q clean compile`", "mvn -q clean compile"},
+		{"bold colon left on the value", "** `mvn clean package`", "mvn clean package"},
+		{"bold colon, no code span", "** mvn clean package", "mvn clean package"},
+		{"italic colon", "* `npm test`", "npm test"},
+		{"bold colon and nothing else", "**", ""},
+		{"bold colon then none", "** none", "none"},
+		{"code span inside bold", "**`make test`**", "make test"},
+		{"code span then a remark", "`mvn test` (if tests exist).", "mvn test"},
+		{"code span then a dash remark", "`go test ./...` — runs the unit tests", "go test ./..."},
+		{"double-backtick span keeps inner backticks", "`` echo `date` `` (prints the date)", "echo `date`"},
+		{
+			// Two commands: picking one would skip the other, so the value
+			// stays whole and fails loudly instead of passing quietly.
+			"two code spans stay whole",
+			"`mvn package` then `java -jar target/app.jar`",
+			"`mvn package` then `java -jar target/app.jar`",
+		},
+		{
+			// The text after the span is more command: dropping it would
+			// skip the smoke check and pass without it.
+			"code span then && stays whole",
+			"`mvn package` && ./smoke.sh",
+			"`mvn package` && ./smoke.sh",
+		},
+		{"code span then || stays whole", "`mvn test` || cat target/surefire-reports/*.txt", "`mvn test` || cat target/surefire-reports/*.txt"},
+		{"code span then ; stays whole", "`mvn package`; ./smoke.sh", "`mvn package`; ./smoke.sh"},
+		{"code span then a pipe stays whole", "`mvn test` | tee test.log", "`mvn test` | tee test.log"},
+		{"code span then a redirect stays whole", "`mvn test` > test.log", "`mvn test` > test.log"},
+		{"unclosed code span stays whole", "`mvn package", "`mvn package"},
+		{"empty code span stays whole", "`` (nothing)", "`` (nothing)"},
+		// Not Markdown: a command that starts with a glob character or uses
+		// backticks after its first word keeps them.
+		{"glob argument", "ls *.jar", "ls *.jar"},
+		{"leading glob path", "*/gradlew build", "*/gradlew build"},
+		{"backticks mid-command", "test -n `git status --porcelain`", "test -n `git status --porcelain`"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := verifyUnwrapMarkdown(tc.value); got != tc.want {
+				t.Errorf("verifyUnwrapMarkdown(%q) = %q, want %q", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestClassifyVerifyItemNeverRunsProse pins the shapes that must not reach
 // `sh -c`, and the ones that must still get there.
 func TestClassifyVerifyItemNeverRunsProse(t *testing.T) {
@@ -610,6 +694,54 @@ func TestClassifyVerifyItemNeverRunsProse(t *testing.T) {
 			value: "Start the app. Then click through the applications table.",
 		},
 		{name: "an explicit none", label: "Test", value: "none"},
+		{
+			// Both from a local-model plan: a sentence that ends on the
+			// command it names ran whole and failed on `If: command not
+			// found`.
+			name:        "a sentence ending on a code span runs the span",
+			label:       "Test",
+			value:       "If tests exist, run `mvn test`.",
+			wantCommand: "mvn test",
+		},
+		{
+			// Optional or not, a named check runs: skipping it would leave
+			// a pass over a check that never ran.
+			name:        "a sentence naming its command mid-way runs the span",
+			label:       "Deployment",
+			value:       "Build native image if desired via `mvn package -Pnative`.",
+			wantCommand: "mvn package -Pnative",
+		},
+		{
+			name:        "a sentence with a span before its end runs the span",
+			label:       "Test",
+			value:       "Run `mvn test` to check the services.",
+			wantCommand: "mvn test",
+		},
+		{
+			// Two commands in a sentence: run whole so it fails loudly.
+			name:        "a sentence naming two commands runs whole",
+			label:       "Run",
+			value:       "Build with `mvn package`, then start `java -jar target/app.jar`.",
+			wantCommand: "Build with `mvn package`, then start `java -jar target/app.jar`.",
+		},
+		{
+			name:  "a sentence with an empty span is still prose",
+			label: "Test",
+			value: "Nothing to run here: ` `.",
+		},
+		{
+			name:        "a lone code span with a full stop is its command",
+			label:       "Test",
+			value:       "`mvn test`.",
+			wantCommand: "mvn test",
+		},
+		{
+			// Two commands: run whole so it fails loudly, never skipped.
+			name:        "two code spans ending in a full stop still run",
+			label:       "Run",
+			value:       "`mvn package` then `java -jar target/app.jar`.",
+			wantCommand: "`mvn package` then `java -jar target/app.jar`.",
+		},
 		{
 			name:        "a command whose argument is a dotted path",
 			label:       "Build",

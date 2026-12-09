@@ -341,6 +341,20 @@ snippet has still written a manual-only section. The indentation says so,
 exactly as it does for a nested item, so that block is not reported and such a
 section stays `notRun` instead of failing a stage for containing a code block.
 
+Markdown around a value is taken off before it is read. A value that opens
+with a code span runs the span's contents, and text after the span is a remark
+about the command, not part of it: `` `mvn test` (if tests exist). `` runs
+`mvn test`. Emphasis left on the value by a label whose colon sits inside the
+bold (`- **Build:** mvn package`) is dropped too. Before this, both shapes went
+to `/bin/sh -c` whole, and the asterisks globbed into `README.md: command not
+found` or the remark became a syntax error: measured failures for commands that
+were fine. A value with two code spans names two commands, and running one of
+them would leave a pass over the other unearned, so it is left whole and runs
+(and fails) as written. A sentence that names its command in one code span
+("If tests exist, run `` `mvn test` ``.") runs that span: skipped as prose, a
+plan whose only Test line read that way passed with no test run. A sentence
+naming two or more runs whole, for the same reason as two spans above.
+
 What is **not** run, recorded line by line with a reason rather than dropped:
 
 - **Blackbox** (and `Manual`, `Notes`, `Steps`) — prose steps for a person,
