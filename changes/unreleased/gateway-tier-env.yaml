@@ -1,0 +1,4 @@
+kind: enhancement
+description: >
+  Pass the Gateway's model tier to the agent container as
+  KONVEYOR_GATEWAY_TIER, so the harness can adapt to an efficient-tier model.
