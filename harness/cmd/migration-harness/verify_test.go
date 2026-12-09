@@ -698,14 +698,36 @@ func TestClassifyVerifyItemNeverRunsProse(t *testing.T) {
 			// Both from a local-model plan: a sentence that ends on the
 			// command it names ran whole and failed on `If: command not
 			// found`.
-			name:  "a sentence ending on a code span",
-			label: "Test",
-			value: "If tests exist, run `mvn test`.",
+			name:        "a sentence ending on a code span runs the span",
+			label:       "Test",
+			value:       "If tests exist, run `mvn test`.",
+			wantCommand: "mvn test",
 		},
 		{
-			name:  "a sentence naming its command mid-way",
-			label: "Deployment",
-			value: "Build native image if desired via `mvn package -Pnative`.",
+			// Optional or not, a named check runs: skipping it would leave
+			// a pass over a check that never ran.
+			name:        "a sentence naming its command mid-way runs the span",
+			label:       "Deployment",
+			value:       "Build native image if desired via `mvn package -Pnative`.",
+			wantCommand: "mvn package -Pnative",
+		},
+		{
+			name:        "a sentence with a span before its end runs the span",
+			label:       "Test",
+			value:       "Run `mvn test` to check the services.",
+			wantCommand: "mvn test",
+		},
+		{
+			// Two commands in a sentence: run whole so it fails loudly.
+			name:        "a sentence naming two commands runs whole",
+			label:       "Run",
+			value:       "Build with `mvn package`, then start `java -jar target/app.jar`.",
+			wantCommand: "Build with `mvn package`, then start `java -jar target/app.jar`.",
+		},
+		{
+			name:  "a sentence with an empty span is still prose",
+			label: "Test",
+			value: "Nothing to run here: ` `.",
 		},
 		{
 			name:        "a lone code span with a full stop is its command",

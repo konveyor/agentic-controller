@@ -228,7 +228,10 @@ var (
 	// verifyQuoted matches a single- or double-quoted span, whose contents
 	// are an argument the shell passes along rather than anything the
 	// sentence test should read: `echo 'Build passed.'` is a command.
-	verifyQuoted = regexp.MustCompile(`'[^']*'|"[^"]*"`)
+	// verifyLoneSpan finds the one non-blank code span in a sentence that
+	// names its command, for a value already known to hold two backticks.
+	verifyLoneSpan = regexp.MustCompile("`([^`]*[^`\\s][^`]*)`")
+	verifyQuoted   = regexp.MustCompile(`'[^']*'|"[^"]*"`)
 	// verifyShellOperator matches shell syntax that settles the question on
 	// its own. No English sentence carries `&&`, `||` or a command
 	// substitution, so a value holding one is shell whatever its
@@ -845,7 +848,21 @@ func classifyVerifyItem(label, value string) planStep {
 	case len([]rune(value)) > verifyCommandMaxLen:
 		step.Skip = "prose, not a command (too long to be one)"
 	case verifyLooksLikeProse(value):
-		step.Skip = "prose, not a command (reads as a sentence)"
+		// A sentence that names its command in a code span ("If tests exist,
+		// run `mvn test`.") still names a check. Skipped, a plan whose only
+		// Test line was written that way verdicted `passed` with no test run,
+		// so the span runs. Two or more spans run the value whole, as they do
+		// when it opens with one: picking one would skip the others, and the
+		// whole value fails loudly instead.
+		lone := verifyLoneSpan.FindStringSubmatch(value)
+		switch spans := strings.Count(value, "`"); {
+		case spans == 2 && lone != nil:
+			step.Command = strings.TrimSpace(lone[1])
+		case spans <= 2:
+			step.Skip = "prose, not a command (reads as a sentence)"
+		default:
+			step.Command = value
+		}
 	default:
 		step.Command = value
 	}

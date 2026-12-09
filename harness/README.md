@@ -350,8 +350,10 @@ to `/bin/sh -c` whole, and the asterisks globbed into `README.md: command not
 found` or the remark became a syntax error: measured failures for commands that
 were fine. A value with two code spans names two commands, and running one of
 them would leave a pass over the other unearned, so it is left whole and runs
-(and fails) as written. A sentence that ends on a code span ("If tests exist,
-run `` `mvn test` ``.") is prose like any other sentence, and is skipped.
+(and fails) as written. A sentence that names its command in one code span
+("If tests exist, run `` `mvn test` ``.") runs that span: skipped as prose, a
+plan whose only Test line read that way passed with no test run. A sentence
+naming two or more runs whole, for the same reason as two spans above.
 
 What is **not** run, recorded line by line with a reason rather than dropped:
 
