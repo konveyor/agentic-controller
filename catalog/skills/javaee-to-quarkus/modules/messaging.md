@@ -94,7 +94,9 @@ javax.jms.*              → REMOVE
 
 ## Build gate
 
-Run `mvn compile`. Common issues:
+Before you commit, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` (see the build gate in `SKILL.md`): there must be no errors in the files this phase changed. Errors in classes that later phases migrate are expected; leave them.
+
+Common issues in this phase's files:
 - Missing `quarkus-smallrye-reactive-messaging-amqp` extension in pom.xml
 - `cannot find symbol @Incoming` — add the extension
 - `cannot find symbol Emitter` — add `@Channel` import from `org.eclipse.microprofile.reactive.messaging`

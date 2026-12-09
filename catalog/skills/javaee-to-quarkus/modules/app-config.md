@@ -62,7 +62,9 @@ Channel names are defined in the messaging phase.
 
 ## Build gate
 
-Run `mvn compile`. Configuration errors surface as startup failures — also run `mvn quarkus:dev` briefly to verify:
+Before you commit, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` (see the build gate in `SKILL.md`): there must be no errors in the files this phase changed. Errors in classes that later phases migrate are expected; leave them.
+
+Configuration errors surface only when the application starts, which it cannot do until the code compiles. The Cleanup phase starts it with `mvn quarkus:dev` and checks that:
 - Datasource connects
 - Hibernate/JPA initializes
 - No missing config properties
