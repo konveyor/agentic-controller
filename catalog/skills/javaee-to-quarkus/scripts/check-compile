@@ -3,8 +3,8 @@
 #
 # Between phases the project is meant to be partly broken (see "Build gate" in SKILL.md), so a plain
 # `mvn compile` mixes this phase's mistakes with errors that later phases will remove. This prints:
-#   - every compile error in a file changed since the last commit (one line each, javac's symbol and
-#     location details folded in);
+#   - every compile error in a file changed since the last commit, or naming a class deleted since
+#     then (one line each, javac's symbol and location details folded in);
 #   - every dependency Maven cannot resolve (the artifact or version does not exist);
 #   - otherwise NOTHING TO FIX IN YOUR CHANGES, exit 0, with the remaining errors for information.
 #
@@ -13,10 +13,11 @@
 #
 # Compiles offline first, so a warm local Maven repository answers in seconds; if an artifact is not
 # cached it retries online once, so a real new dependency still resolves and an invented one fails.
+# Runs in the current directory when it holds pom.xml, otherwise at the top of the git repository.
 # Needs bash, git and mvn.
 set -u
 all=0; [ "${1:-}" = "--all" ] && all=1
-cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
+[ -f pom.xml ] || cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
 
 out=$(mvn -B -q -o compile 2>&1); rc=$?
 if [ $rc -ne 0 ] && grep -qE 'offline mode|Could not resolve|has not been downloaded|Cannot access' <<<"$out"; then
@@ -37,13 +38,19 @@ deps=$(grep -E 'Could not (find|resolve|transfer) artifact|Non-resolvable|was no
 # pom.xml problems stop Maven before it compiles anything.
 pom=$(grep -E "^\[ERROR\] +'[^']+' for [^ ]+ is missing|^\[ERROR\] +Non-parseable POM|^\[ERROR\] +Malformed POM|^\[ERROR\] +'[^']+' must be unique" <<<"$out" | sed -E 's/^\[ERROR\] +//; s/ @ line.*//' | sort -u | head -8)
 nover=$(grep -oE "'dependencies\.dependency\.version' for [^ :]+:[^ :]+" <<<"$pom" | sed -E 's/.* for //' | sort -u)
-changed=$( { git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u)
+changed=$( { git diff --name-only --relative HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u)
 total=$(grep -c . <<<"$errors")
 [ -z "$errors" ] && total=0
 
 mine=""
 if [ -n "$changed" ] && [ -n "$errors" ]; then
   mine=$(grep -F -f <(sed 's#$#:[#' <<<"$changed") <<<"$errors")
+fi
+# Deleting a class breaks its callers, usually in files the phase did not touch (the Remote
+# interfaces EJB to CDI removes). Those errors are this phase's too, not a later one's.
+gone=$(git diff --name-only --relative --diff-filter=D HEAD -- '*.java' 2>/dev/null | sed -E 's#.*/##; s#\.java$##')
+if [ -n "$gone" ] && [ -n "$errors" ]; then
+  mine=$( { printf '%s\n' "$mine"; grep -E "symbol: (class|variable) ($(paste -sd '|' - <<<"$gone"))( |$)" <<<"$errors"; } | grep . | sort -u)
 fi
 [ $all -eq 1 ] && mine=$errors
 nmine=$(grep -c . <<<"$mine"); [ -z "$mine" ] && nmine=0
@@ -71,14 +78,16 @@ if [ $all -eq 1 ]; then
   exit 1
 fi
 if [ "$nmine" -eq 0 ] && [ -z "$deps" ] && [ "$total" -gt 0 ]; then
-  echo "NOTHING TO FIX IN YOUR CHANGES: all $total error(s) are in files you did not change (expected"
-  echo "while the migration is partway through). Your dependencies resolve. You can commit."
+  echo "NOTHING TO FIX IN YOUR CHANGES: all $total error(s) are in files you did not change, and none"
+  echo "names a class you deleted (expected while the migration is partway through). Your dependencies"
+  echo "resolve. You can commit."
   echo
   echo "Other errors, for information only (first 15):"
   head -15 <<<"$errors" | sed 's/^/  /'
   exit 0
 fi
-echo "COMPILE FAILED: $total error(s) in total, $nmine in files you changed since the last commit."
+echo "COMPILE FAILED: $total error(s) in total, $nmine yours: in files you changed since the last commit,"
+echo "or naming a class you deleted."
 if [ -n "$deps" ]; then
   echo
   echo "Dependencies Maven could not resolve (the artifact or version does not exist; do not invent one):"
@@ -86,7 +95,7 @@ if [ -n "$deps" ]; then
 fi
 if [ -n "$mine" ]; then
   echo
-  echo "Errors in files you changed (fix these):"
+  echo "Errors that are yours (fix these):"
   sed 's/^/  /' <<<"$mine"
 fi
 others=$(grep -v -F -x -f <(printf '%s\n' "$mine") <<<"$errors" | head -15)
