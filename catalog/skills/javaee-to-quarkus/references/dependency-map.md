@@ -7,8 +7,8 @@ Use this table when updating `pom.xml` in the Build Config phase.
 | `javax:javaee-api` | REMOVE | Replaced by individual extensions below |
 | `javax:javaee-web-api` | REMOVE | Replaced by individual extensions below |
 | CDI (built into javaee-api) | `io.quarkus:quarkus-arc` | Always include — Quarkus CDI engine |
-| JAX-RS (built into javaee-api) | `io.quarkus:quarkus-rest` | RESTEasy Reactive |
-| JAX-RS + JSON | `io.quarkus:quarkus-rest-jackson` | Adds JSON serialization |
+| JAX-RS (built into javaee-api) | `io.quarkus:quarkus-resteasy-reactive` | RESTEasy Reactive |
+| JAX-RS + JSON | `io.quarkus:quarkus-resteasy-reactive-jackson` | Adds JSON serialization |
 | JPA / Hibernate | `io.quarkus:quarkus-hibernate-orm` | |
 | JPA + Panache | `io.quarkus:quarkus-hibernate-orm-panache` | Optional: active record pattern |
 | Bean Validation | `io.quarkus:quarkus-hibernate-validator` | |
@@ -43,6 +43,8 @@ Use this table when updating `pom.xml` in the Build Config phase.
 ## Quarkus BOM
 
 All Quarkus extensions are version-managed by the BOM. Do NOT specify versions on individual extensions:
+
+The names above match the 3.8 BOM below. Quarkus 3.9 renamed the REST extensions to `quarkus-rest` and `quarkus-rest-jackson`; use those names only with a 3.9 or later BOM, or Maven reports the dependency version as missing.
 
 ```xml
 <dependencyManagement>

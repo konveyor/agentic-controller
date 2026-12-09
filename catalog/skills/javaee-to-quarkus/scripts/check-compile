@@ -1,0 +1,202 @@
+#!/bin/bash
+# check-compile: build the project and report only what the current migration phase owns.
+#
+# Between phases the project is meant to be partly broken (see "Build gate" in SKILL.md), so a plain
+# `mvn compile` mixes this phase's mistakes with errors that later phases will remove. This prints:
+#   - every compile error in a file changed since the last commit, or naming a class deleted since
+#     then (one line each, javac's symbol and location details folded in);
+#   - every dependency Maven cannot resolve (the artifact or version does not exist);
+#   - otherwise NOTHING TO FIX IN YOUR CHANGES, exit 0, with the remaining errors for information.
+#
+#   check-compile         errors in changed files count (phases)
+#   check-compile --all   every error counts (the final Cleanup gate, or fixing a build)
+#
+# Compiles offline first, so a warm local Maven repository answers in seconds; if an artifact is not
+# cached it retries online once, so a real new dependency still resolves and an invented one fails.
+# Under each error about a class, package or method that does not exist it adds a "->" line saying
+# where that class really lives, or what the type's methods are (see find-class), so the fix is a
+# lookup rather than a guess. Runs in the current directory when it holds pom.xml, otherwise at the
+# top of the git repository. Needs bash, git, mvn and a JDK.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+all=0; [ "${1:-}" = "--all" ] && all=1
+[ -f pom.xml ] || cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 2
+
+out=$(mvn -B -q -o compile 2>&1); rc=$?
+if [ $rc -ne 0 ] && grep -qE 'offline mode|Could not resolve|has not been downloaded|Cannot access' <<<"$out"; then
+  out=$(mvn -B -q compile 2>&1); rc=$?
+fi
+
+# One line per error, with javac's "symbol:" / "location:" detail lines folded in.
+errors=$(awk -v pwd="$PWD/" '
+  function flush() { if (cur != "") print cur; cur = "" }
+  /^\[ERROR\] .*\.java:\[[0-9]+,[0-9]+\]/ {
+    flush(); cur = substr($0, 9); if (index(cur, pwd) == 1) cur = substr(cur, length(pwd) + 1); next }
+  cur != "" && /^ +(symbol|location|required|found|reason) *:/ { x = $0; gsub(/ +/, " ", x); cur = cur " |" x; next }
+  { flush() }
+  END { flush() }' <<<"$out" |
+  # Maven repeats each error without its detail lines; keep the most detailed copy.
+  awk -F ' [|]' '{ if (length($0) > length(best[$1])) best[$1] = $0 } END { for (k in best) print best[k] }' | sort)
+deps=$(grep -E 'Could not (find|resolve|transfer) artifact|Non-resolvable|was not found in|Failure to find|is missing, no dependency' <<<"$out" | sed -E 's/^\[ERROR\] *//' | sort -u | head -8)
+# pom.xml problems stop Maven before it compiles anything.
+pom=$(grep -E "^\[ERROR\] +'[^']+' for [^ ]+ is missing|^\[ERROR\] +Non-parseable POM|^\[ERROR\] +Malformed POM|^\[ERROR\] +'[^']+' must be unique" <<<"$out" | sed -E 's/^\[ERROR\] +//; s/ @ line.*//' | sort -u | head -8)
+nover=$(grep -oE "'dependencies\.dependency\.version' for [^ :]+:[^ :]+" <<<"$pom" | sed -E 's/.* for //' | sort -u)
+# ---- hints: where a missing class really lives -------------------------------------------------
+index=""
+lookup() { # simple class name [package it was looked for in] -> "a.b.Name (jar), ..." best first, or nothing
+  "$here/find-class" --rank "$1" "${2:-}" | head -4 | paste -sd ',' - | sed 's/,/, /g'
+}
+same_suffix() { # jakarta.foo.bar -> real packages named like it, best first
+  "$here/find-class" --packages "$1" | head -4 | paste -sd ',' - | sed 's/,/, /g'
+}
+methods_of() { # fully qualified type -> its public method names, from javap, cached per type
+  local t=$1 f=$cache/javap-$1.txt
+  if [ ! -s "$f" ]; then
+    # At most 8 javap calls a run, since each starts a JVM. A lookup that finds nothing (a project
+    # class, which is never on classpath.txt) is not cached, so it spends neither a later run's
+    # budget nor hides the type for good.
+    [ "$(wc -l <"$javap_calls")" -ge 8 ] && return
+    echo "$t" >>"$javap_calls"
+    javap -public -cp "$(cat "$cache/classpath.txt" 2>/dev/null)" "$t" 2>/dev/null |
+      grep -oE '[A-Za-z0-9_$]+\(' | tr -d '(' | sort -u >"$f.tmp"
+    if [ -s "$f.tmp" ]; then mv "$f.tmp" "$f"; else rm -f "$f.tmp"; return; fi
+  fi
+  cat "$f"
+}
+hint() {
+  local e=$1 file ln pkg src name found sym m t
+  file=${e%%:\[*}; ln=${e#*:\[}; ln=${ln%%,*}
+  if [[ $e =~ package\ (javax|jakarta)\.(ejb|jms)\ does\ not\ exist ]]; then
+    if [ "${BASH_REMATCH[2]}" = ejb ]; then
+      echo "Quarkus has no EJB: there is no ${BASH_REMATCH[1]}.ejb to import. Replace each EJB annotation as references/annotation-map.md says, or remove it"
+    else
+      echo "Quarkus has no JMS here: there is no ${BASH_REMATCH[1]}.jms to import. Use SmallRye Reactive Messaging as references/pattern-map.md says"
+    fi
+  elif [[ $e =~ package\ ([A-Za-z0-9_.]+)\ does\ not\ exist ]]; then
+    pkg=${BASH_REMATCH[1]}
+    src=$(sed -n "${ln}p" "$file" 2>/dev/null)
+    if [[ $src =~ import\ +(static\ +)?${pkg//./\\.}\.([A-Z][A-Za-z0-9_]*) ]]; then
+      name=${BASH_REMATCH[2]}; found=$(lookup "$name" "$pkg")
+      if [ -n "$found" ]; then echo "there is no package $pkg; $name is $found"
+      else echo "there is no package $pkg, and no class $name anywhere in the JDK or on the classpath: remove the use, or add the extension references/dependency-map.md names"; fi
+    else
+      found=$(same_suffix "$pkg")
+      if [ -n "$found" ]; then echo "there is no package $pkg; packages that do exist: $found"
+      else echo "there is no package $pkg in the JDK or on the classpath: remove the use, or add the extension references/dependency-map.md names"; fi
+    fi
+  elif [[ $e =~ symbol:\ (class|variable)\ ([A-Z][A-Za-z0-9_]*) ]] && grep -qx "${BASH_REMATCH[2]}" <<<"$gone"; then
+    echo "you deleted ${BASH_REMATCH[2]}: point this use at what replaces it (for a Remote or Local interface, the bean class)"
+  elif [[ $e =~ symbol:\ (class|variable)\ ([A-Z][A-Za-z0-9_]*) ]]; then
+    name=${BASH_REMATCH[2]}; found=$(lookup "$name")
+    if [ -n "$found" ]; then echo "$name is $found: import that, if it is the one you mean"
+    elif [ "${BASH_REMATCH[1]}" = class ]; then echo "no class $name exists in the JDK or on the classpath: do not invent one"; fi
+  elif [[ $e =~ symbol:\ method\ ([A-Za-z0-9_]+)\( ]]; then
+    m=${BASH_REMATCH[1]}; t=""
+    [[ $e =~ location:\ (variable\ [A-Za-z0-9_]+\ of\ type\ |class\ |interface\ )([A-Za-z0-9_.]+\.[A-Za-z0-9_]+) ]] && t=${BASH_REMATCH[2]}
+    [ -z "$t" ] && return
+    found=$(methods_of "$t")
+    [ -z "$found" ] && return
+    if grep -qx "$m" <<<"$found"; then echo "$t has $m(), but not with these argument types: find-class -m $t"
+    else echo "$t has no method $m(); its methods: $( { grep "^${m:0:3}" <<<"$found"; grep -v "^${m:0:3}" <<<"$found"; } | head -30 | paste -sd ' ' -)"; fi
+  fi
+}
+annotate() { # error lines on stdin -> the same lines, each followed by its hint
+  local line h
+  index=$("$here/find-class" --index 2>/dev/null) || index=""
+  cache=$(dirname "$index")
+  javap_calls=$(mktemp)
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    [ -n "$index" ] || continue
+    h=$(hint "${line#  }")
+    [ -n "$h" ] && printf '      -> %s\n' "$h"
+  done
+  rm -f "$javap_calls"
+}
+
+changed=$( { git diff --name-only --relative HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u)
+total=$(grep -c . <<<"$errors")
+[ -z "$errors" ] && total=0
+
+mine=""
+if [ -n "$changed" ] && [ -n "$errors" ]; then
+  mine=$(grep -F -f <(sed 's#$#:[#' <<<"$changed") <<<"$errors")
+fi
+# Deleting a class breaks its callers, usually in files the phase did not touch (the Remote
+# interfaces EJB to CDI removes). Those errors are this phase's too, not a later one's.
+gone=$(git diff --name-only --relative --diff-filter=D HEAD -- '*.java' 2>/dev/null | sed -E 's#.*/##; s#\.java$##')
+if [ -n "$gone" ] && [ -n "$errors" ]; then
+  mine=$( { printf '%s\n' "$mine"; grep -E "symbol: (class|variable) ($(paste -sd '|' - <<<"$gone"))( |$)" <<<"$errors"; } | grep . | sort -u)
+fi
+[ $all -eq 1 ] && mine=$errors
+nmine=$(grep -c . <<<"$mine"); [ -z "$mine" ] && nmine=0
+
+if [ $rc -eq 0 ]; then
+  echo "COMPILE OK: no errors."
+  exit 0
+fi
+if [ -n "$pom" ]; then
+  echo "POM FAILED: Maven could not read pom.xml, so nothing was compiled. Fix pom.xml first:"
+  sed 's/^/  /' <<<"$pom"
+  if [ -n "$nover" ]; then
+    echo
+    echo "A dependency with no version must be managed by the Quarkus BOM. These are not, which usually"
+    echo "means the artifact does not exist under that name (do not invent one; use the dependency map):"
+    # Name what the BOM does manage under the same prefix: quarkus-smallrye-reactive-messaging-jms
+    # -> quarkus-smallrye-reactive-messaging-amqp, -kafka, ...
+    repo=${MAVEN_REPO:-$HOME/.m2/repository}
+    managed=$(cat "$repo"/io/quarkus/platform/quarkus-bom/*/quarkus-bom-*.pom "$repo"/io/quarkus/quarkus-bom/*/quarkus-bom-*.pom 2>/dev/null |
+      grep -oE '<artifactId>[^<]+</artifactId>' | sed -E 's#</?artifactId>##g' | grep -vE -- '-(deployment|spi|dev|codestarts?)$' | sort -u)
+    while IFS= read -r ga; do
+      echo "  $ga"
+      [ -n "$managed" ] || continue
+      a=${ga#*:} like=""
+      while [[ $a == *-* ]] && [ -z "$like" ]; do
+        a=${a%-*}
+        like=$(grep -E "^${a}(-|$)" <<<"$managed" | head -8 | paste -sd ' ' - | sed 's/ /, /g')
+      done
+      [ -n "$like" ] && echo "      -> the Quarkus BOM has no ${ga#*:}; it does manage: $like"
+    done <<<"$nover"
+  fi
+  exit 1
+fi
+if [ $all -eq 1 ]; then
+  echo "COMPILE FAILED: $total error(s). Fix them all."
+  [ -n "$deps" ] && { echo; echo "Dependencies Maven could not resolve (the artifact or version does not exist; do not invent one):"; sed 's/^/  /' <<<"$deps"; }
+  [ -n "$errors" ] && { echo; echo "Errors:"; head -40 <<<"$errors" | sed 's/^/  /' | annotate; }
+  [ "$total" -eq 0 ] && [ -z "$deps" ] && { echo; grep -E '^\[ERROR\]' <<<"$out" | head -15 | sed 's/^/  /'; }
+  exit 1
+fi
+if [ "$nmine" -eq 0 ] && [ -z "$deps" ] && [ "$total" -gt 0 ]; then
+  echo "NOTHING TO FIX IN YOUR CHANGES: all $total error(s) are in files you did not change, and none"
+  echo "names a class you deleted (expected while the migration is partway through). Your dependencies"
+  echo "resolve. You can commit."
+  echo
+  echo "Other errors, for information only (first 15):"
+  head -15 <<<"$errors" | sed 's/^/  /'
+  exit 0
+fi
+echo "COMPILE FAILED: $total error(s) in total, $nmine yours: in files you changed since the last commit,"
+echo "or naming a class you deleted."
+if [ -n "$deps" ]; then
+  echo
+  echo "Dependencies Maven could not resolve (the artifact or version does not exist; do not invent one):"
+  sed 's/^/  /' <<<"$deps"
+fi
+if [ -n "$mine" ]; then
+  echo
+  echo "Errors that are yours (fix these):"
+  sed 's/^/  /' <<<"$mine" | annotate
+fi
+others=$(grep -v -F -x -f <(printf '%s\n' "$mine") <<<"$errors" | head -15)
+if [ -n "$others" ]; then
+  echo
+  echo "Other errors (first 15):"
+  sed 's/^/  /' <<<"$others"
+fi
+if [ "$total" -eq 0 ] && [ -z "$deps" ]; then
+  echo
+  echo "Maven output:"
+  grep -E '^\[ERROR\]' <<<"$out" | head -15 | sed 's/^/  /'
+fi
+exit 1
