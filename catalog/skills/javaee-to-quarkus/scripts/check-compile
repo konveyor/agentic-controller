@@ -84,6 +84,8 @@ hint() {
       if [ -n "$found" ]; then echo "there is no package $pkg; packages that do exist: $found"
       else echo "there is no package $pkg in the JDK or on the classpath: remove the use, or add the extension references/dependency-map.md names"; fi
     fi
+  elif [[ $e =~ symbol:\ (class|variable)\ ([A-Z][A-Za-z0-9_]*) ]] && grep -qx "${BASH_REMATCH[2]}" <<<"$gone"; then
+    echo "you deleted ${BASH_REMATCH[2]}: point this use at what replaces it (for a Remote or Local interface, the bean class)"
   elif [[ $e =~ symbol:\ (class|variable)\ ([A-Z][A-Za-z0-9_]*) ]]; then
     name=${BASH_REMATCH[2]}; found=$(lookup "$name")
     if [ -n "$found" ]; then echo "$name is $found: import that, if it is the one you mean"
