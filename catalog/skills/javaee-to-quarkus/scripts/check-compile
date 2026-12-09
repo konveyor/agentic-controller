@@ -43,17 +43,22 @@ nover=$(grep -oE "'dependencies\.dependency\.version' for [^ :]+:[^ :]+" <<<"$po
 # ---- hints: where a missing class really lives -------------------------------------------------
 index=""
 lookup() { # simple class name [package it was looked for in] -> "a.b.Name (jar), ..." best first, or nothing
-  "$here/find-class" --rank "$1" "${2:-}" | head -4 | paste -sd ',' | sed 's/,/, /g'
+  "$here/find-class" --rank "$1" "${2:-}" | head -4 | paste -sd ',' - | sed 's/,/, /g'
 }
 same_suffix() { # jakarta.foo.bar -> real packages named like it, best first
-  "$here/find-class" --packages "$1" | head -4 | paste -sd ',' | sed 's/,/, /g'
+  "$here/find-class" --packages "$1" | head -4 | paste -sd ',' - | sed 's/,/, /g'
 }
 methods_of() { # fully qualified type -> its public method names, from javap, cached per type
   local t=$1 f=$cache/javap-$1.txt
-  if [ ! -e "$f" ]; then
-    [ "$(ls "$cache" 2>/dev/null | grep -c '^javap-')" -ge 8 ] && return
+  if [ ! -s "$f" ]; then
+    # At most 8 javap calls a run, since each starts a JVM. A lookup that finds nothing (a project
+    # class, which is never on classpath.txt) is not cached, so it spends neither a later run's
+    # budget nor hides the type for good.
+    [ "$(wc -l <"$javap_calls")" -ge 8 ] && return
+    echo "$t" >>"$javap_calls"
     javap -public -cp "$(cat "$cache/classpath.txt" 2>/dev/null)" "$t" 2>/dev/null |
-      grep -oE '[A-Za-z0-9_$]+\(' | tr -d '(' | sort -u >"$f"
+      grep -oE '[A-Za-z0-9_$]+\(' | tr -d '(' | sort -u >"$f.tmp"
+    if [ -s "$f.tmp" ]; then mv "$f.tmp" "$f"; else rm -f "$f.tmp"; return; fi
   fi
   cat "$f"
 }
@@ -84,24 +89,26 @@ hint() {
     elif [ "${BASH_REMATCH[1]}" = class ]; then echo "no class $name exists in the JDK or on the classpath: do not invent one"; fi
   elif [[ $e =~ symbol:\ method\ ([A-Za-z0-9_]+)\( ]]; then
     m=${BASH_REMATCH[1]}; t=""
-    [[ $e =~ location:\ (variable|class|interface)\ [A-Za-z0-9_]*\ ?(of\ type\ )?([A-Za-z0-9_.]+\.[A-Za-z0-9_]+) ]] && t=${BASH_REMATCH[3]}
+    [[ $e =~ location:\ (variable\ [A-Za-z0-9_]+\ of\ type\ |class\ |interface\ )([A-Za-z0-9_.]+\.[A-Za-z0-9_]+) ]] && t=${BASH_REMATCH[2]}
     [ -z "$t" ] && return
     found=$(methods_of "$t")
     [ -z "$found" ] && return
     if grep -qx "$m" <<<"$found"; then echo "$t has $m(), but not with these argument types: find-class -m $t"
-    else echo "$t has no method $m(); its methods: $( { grep "^${m:0:3}" <<<"$found"; grep -v "^${m:0:3}" <<<"$found"; } | head -30 | paste -sd ' ')"; fi
+    else echo "$t has no method $m(); its methods: $( { grep "^${m:0:3}" <<<"$found"; grep -v "^${m:0:3}" <<<"$found"; } | head -30 | paste -sd ' ' -)"; fi
   fi
 }
 annotate() { # error lines on stdin -> the same lines, each followed by its hint
   local line h
   index=$("$here/find-class" --index 2>/dev/null) || index=""
   cache=$(dirname "$index")
+  javap_calls=$(mktemp)
   while IFS= read -r line; do
     printf '%s\n' "$line"
     [ -n "$index" ] || continue
     h=$(hint "${line#  }")
     [ -n "$h" ] && printf '      -> %s\n' "$h"
   done
+  rm -f "$javap_calls"
 }
 
 changed=$( { git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u)
@@ -137,7 +144,7 @@ if [ -n "$pom" ]; then
       a=${ga#*:} like=""
       while [[ $a == *-* ]] && [ -z "$like" ]; do
         a=${a%-*}
-        like=$(grep -E "^${a}(-|$)" <<<"$managed" | head -8 | paste -sd ' ' | sed 's/ /, /g')
+        like=$(grep -E "^${a}(-|$)" <<<"$managed" | head -8 | paste -sd ' ' - | sed 's/ /, /g')
       done
       [ -n "$like" ] && echo "      -> the Quarkus BOM has no ${ga#*:}; it does manage: $like"
     done <<<"$nover"
