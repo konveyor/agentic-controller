@@ -1337,22 +1337,13 @@ func (r *AgentRunReconciler) resolveSkillVolumes(
 		}
 	}
 
-	// A ref that names tiers applies only when the run's Gateway declares one
-	// of them, so one Agent can carry guidance a small model needs without
-	// putting it in a frontier model's prompt. The Gateway is read only when
-	// some ref names tiers.
-	tier, err := r.runTier(ctx, run, agent.Spec.SkillCards)
+	cardRefs, err := r.skillCardRefsForTier(ctx, run, agent.Spec.SkillCards)
 	if err != nil {
 		return nil, err
 	}
 
 	// Resolve direct SkillCard refs.
-	for _, ref := range agent.Spec.SkillCards {
-		if len(ref.Tiers) > 0 && !slices.Contains(ref.Tiers, tier) {
-			log.FromContext(ctx).V(1).Info("skipping SkillCard for this model tier",
-				"skillCard", ref.Ref, "tiers", ref.Tiers, "gatewayTier", tier)
-			continue
-		}
+	for _, ref := range cardRefs {
 		var sc konveyoriov1alpha1.SkillCard
 		if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Ref}, &sc); err != nil {
 			errs = append(errs, fmt.Sprintf("SkillCard %q: %v", ref.Ref, err))
@@ -1428,6 +1419,32 @@ func (r *AgentRunReconciler) resolveSkillVolumes(
 		return nil, fmt.Errorf("skill resolution failed: %s", strings.Join(errs, "; "))
 	}
 	return out, nil
+}
+
+// skillCardRefsForTier drops the refs limited to tiers the run's Gateway does
+// not declare. A ref that names tiers applies only when the run's Gateway
+// declares one of them, so one Agent can carry guidance a small model needs
+// without putting it in a frontier model's prompt. The Gateway is read only
+// when some ref names tiers.
+func (r *AgentRunReconciler) skillCardRefsForTier(
+	ctx context.Context,
+	run *konveyoriov1alpha1.AgentRun,
+	refs []konveyoriov1alpha1.AgentSkillCardRef,
+) ([]konveyoriov1alpha1.AgentSkillCardRef, error) {
+	tier, err := r.runTier(ctx, run, refs)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]konveyoriov1alpha1.AgentSkillCardRef, 0, len(refs))
+	for _, ref := range refs {
+		if len(ref.Tiers) > 0 && !slices.Contains(ref.Tiers, tier) {
+			log.FromContext(ctx).V(1).Info("skipping SkillCard for this model tier",
+				"skillCard", ref.Ref, "tiers", ref.Tiers, "gatewayTier", tier)
+			continue
+		}
+		kept = append(kept, ref)
+	}
+	return kept, nil
 }
 
 // runTier returns the model tier declared by the run's Gateway, or "" when no

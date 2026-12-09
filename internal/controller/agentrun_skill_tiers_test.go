@@ -57,8 +57,9 @@ func tierAgent() *konveyoriov1alpha1.Agent {
 }
 
 func tierCards() []*konveyoriov1alpha1.SkillCard {
-	var cards []*konveyoriov1alpha1.SkillCard
-	for _, name := range []string{tierSkillCard, tierGuardrailCard} {
+	names := []string{tierSkillCard, tierGuardrailCard}
+	cards := make([]*konveyoriov1alpha1.SkillCard, 0, len(names))
+	for _, name := range names {
 		cards = append(cards, skillCard(name, func(sc *konveyoriov1alpha1.SkillCard) {
 			sc.Spec.Source = testSkillRepo
 			sc.Spec.SubPath = name
@@ -80,7 +81,7 @@ func declaredNames(t *testing.T, r *AgentRunReconciler, run *konveyoriov1alpha1.
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	var names []string
+	names := make([]string, 0, len(got.declared))
 	for _, d := range got.declared {
 		names = append(names, d.Name)
 	}
