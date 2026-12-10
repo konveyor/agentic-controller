@@ -38,6 +38,7 @@ const (
 	reverifyGatewayName = "gw-reverify"
 	reverifySecretName  = "gw-reverify-secret"
 	reverifySecretKey   = "api-key"
+	reverifyJobUID      = "job-uid"
 )
 
 // reverifyFixture builds a Gateway that already reached the given Ready
@@ -191,7 +192,7 @@ func TestUnreachableOutcomeRestartsTheReprobeWait(t *testing.T) {
 	hash := gateway.Status.VerifiedCredentialHash
 	jobName := verificationJobName(gateway, hash)
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: testPodNamespace, UID: "job-uid"},
+		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: testPodNamespace, UID: reverifyJobUID},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
 			Type: batchv1.JobFailed, Status: corev1.ConditionTrue,
 		}}},
@@ -204,7 +205,7 @@ func TestUnreachableOutcomeRestartsTheReprobeWait(t *testing.T) {
 			Name: jobName + "-abc", Namespace: testPodNamespace,
 			Labels: map[string]string{
 				batchv1.JobNameLabel:       jobName,
-				batchv1.ControllerUidLabel: "job-uid",
+				batchv1.ControllerUidLabel: reverifyJobUID,
 			},
 		},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
@@ -260,5 +261,176 @@ func TestReprobeWaitFollowsLastProbeTime(t *testing.T) {
 	}
 	if got := len(verificationJobs(t, c)); got != 0 {
 		t.Errorf("verification Jobs = %d, want none", got)
+	}
+}
+
+func TestReprobeIntervalBacksOffAndIsCapped(t *testing.T) {
+	cond := func(down time.Duration) []metav1.Condition {
+		return []metav1.Condition{{
+			Type:               ConditionTypeReady,
+			LastTransitionTime: metav1.NewTime(time.Now().Add(-down)),
+		}}
+	}
+	for _, tt := range []struct {
+		name string
+		down time.Duration
+		min  time.Duration
+		max  time.Duration
+	}{
+		{"just went down", 0, gatewayReverifyInterval, gatewayReverifyInterval},
+		{"down for ten minutes", 10 * time.Minute, 5*time.Minute - time.Second, 5*time.Minute + time.Second},
+		{"down for a day", 24 * time.Hour, gatewayReverifyMaxInterval, gatewayReverifyMaxInterval},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := reprobeInterval(cond(tt.down))
+			if got < tt.min || got > tt.max {
+				t.Errorf("reprobeInterval = %v, want between %v and %v", got, tt.min, tt.max)
+			}
+		})
+	}
+	if got := reprobeInterval(nil); got != gatewayReverifyInterval {
+		t.Errorf("reprobeInterval without a Ready condition = %v, want %v", got, gatewayReverifyInterval)
+	}
+}
+
+// A Gateway that has been unreachable for hours waits much longer than a
+// minute before the next probe.
+func TestGatewayLongDownWaitsLonger(t *testing.T) {
+	gateway, secret := reverifyFixture(reasonEndpointUnreachable, time.Now().Add(-10*time.Hour))
+	probed := metav1.NewTime(time.Now().Add(-5 * time.Minute))
+	gateway.Status.LastProbeTime = &probed
+	r, c := reverifyReconciler(t, gateway, secret)
+
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gateway)})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter < 20*time.Minute || res.RequeueAfter > gatewayReverifyMaxInterval {
+		t.Errorf("RequeueAfter = %v, want most of the %v cap", res.RequeueAfter, gatewayReverifyMaxInterval)
+	}
+	if got := len(verificationJobs(t, c)); got != 0 {
+		t.Errorf("verification Jobs = %d, want none", got)
+	}
+}
+
+// With the CRD not yet upgraded the API server prunes lastProbeTime. The
+// completion path still asks to come back later, and the reconcile its own
+// status patch triggers does not start another probe.
+func TestReprobeWaitDoesNotNeedThePersistedProbeTime(t *testing.T) {
+	gateway, secret := reverifyFixture(reasonVerifying, time.Now().Add(-time.Hour))
+	r, c := reverifyReconciler(t, gateway, secret)
+	jobName := verificationJobName(gateway, gateway.Status.VerifiedCredentialHash)
+	createProbeResult(t, c, jobName, batchv1.JobFailed, "unreachable rc=7")
+	key := client.ObjectKeyFromObject(gateway)
+
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter < gatewayReverifyInterval {
+		t.Errorf("RequeueAfter = %v after a failed probe, want at least %v", res.RequeueAfter, gatewayReverifyInterval)
+	}
+
+	// Drop the field, as a pruning API server would.
+	var fetched konveyoriov1alpha1.Gateway
+	if err := c.Get(context.Background(), key, &fetched); err != nil {
+		t.Fatalf("get gateway: %v", err)
+	}
+	fetched.Status.LastProbeTime = nil
+	if err := c.Status().Update(context.Background(), &fetched); err != nil {
+		t.Fatalf("update status: %v", err)
+	}
+
+	res, err = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Errorf("RequeueAfter = %v, want a wait after a probe that just finished", res.RequeueAfter)
+	}
+	if got := len(verificationJobs(t, c)); got != 0 {
+		t.Errorf("verification Jobs = %d, want none straight after a probe", got)
+	}
+}
+
+// A retry that finds the service up settles the Gateway as verified.
+func TestReprobeRecoversToConnectionVerified(t *testing.T) {
+	gateway, secret := reverifyFixture(reasonEndpointUnreachable, time.Now().Add(-time.Hour))
+	r, c := reverifyReconciler(t, gateway, secret)
+	key := client.ObjectKeyFromObject(gateway)
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	jobs := verificationJobs(t, c)
+	if len(jobs) != 1 {
+		t.Fatalf("verification Jobs = %d, want 1 new probe", len(jobs))
+	}
+	// The probe finds the service up.
+	var job batchv1.Job
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(&jobs[0]), &job); err != nil {
+		t.Fatalf("get job: %v", err)
+	}
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	if err := c.Status().Update(context.Background(), &job); err != nil {
+		t.Fatalf("update job status: %v", err)
+	}
+	createProbePod(t, c, job.Name, string(job.UID), "ok code=200")
+
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter != 0 {
+		t.Errorf("RequeueAfter = %v, want 0 for a verified Gateway", res.RequeueAfter)
+	}
+	var fetched konveyoriov1alpha1.Gateway
+	if err := c.Get(context.Background(), key, &fetched); err != nil {
+		t.Fatalf("get gateway: %v", err)
+	}
+	ready := meta.FindStatusCondition(fetched.Status.Conditions, ConditionTypeReady)
+	if ready == nil || ready.Reason != reasonConnectionVerified || ready.Status != metav1.ConditionTrue {
+		t.Errorf("Ready = %+v, want True with reason %s", ready, reasonConnectionVerified)
+	}
+	if !fetched.Status.ConnectionVerified {
+		t.Error("connectionVerified = false, want true")
+	}
+}
+
+// createProbeResult creates a finished verification Job and the pod that
+// carries its diagnostic.
+func createProbeResult(t *testing.T, c client.Client, jobName string, cond batchv1.JobConditionType, diag string) {
+	t.Helper()
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: testPodNamespace, UID: reverifyJobUID},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
+			Type: cond, Status: corev1.ConditionTrue,
+		}}},
+	}
+	if err := c.Create(context.Background(), job); err != nil {
+		t.Fatalf("create job: %v", err)
+	}
+	createProbePod(t, c, jobName, reverifyJobUID, diag)
+}
+
+func createProbePod(t *testing.T, c client.Client, jobName, jobUID, diag string) {
+	t.Helper()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: jobName + "-abc", Namespace: testPodNamespace,
+			Labels: map[string]string{
+				batchv1.JobNameLabel:       jobName,
+				batchv1.ControllerUidLabel: jobUID,
+			},
+		},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "verify",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode: 0, Message: diag,
+			}},
+		}}},
+	}
+	if err := c.Create(context.Background(), pod); err != nil {
+		t.Fatalf("create pod: %v", err)
 	}
 }
