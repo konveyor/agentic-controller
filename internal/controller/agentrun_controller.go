@@ -195,6 +195,9 @@ type AgentRunReconciler struct {
 	// Set from --agentrun-startup-deadline.
 	DefaultStartupDeadline *time.Duration
 
+	// OwnNamespace, when set, is the only namespace Secrets can be used in.
+	OwnNamespace OwnNamespace
+
 	// apiReader reads directly from the API server, bypassing the manager
 	// cache. It is used where a cache miss would otherwise be acted on
 	// irreversibly: the terminal facts of a finished run (see terminalPod —
@@ -213,7 +216,9 @@ type AgentRunReconciler struct {
 // +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;delete
+// Secrets are granted in the controller's own namespace rather than cluster-wide;
+// see OwnNamespace. "system" is the namespace placeholder kustomize rewrites.
+// +kubebuilder:rbac:groups="",resources=secrets,namespace=system,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;delete
 

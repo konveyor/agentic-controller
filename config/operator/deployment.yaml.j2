@@ -67,6 +67,14 @@ spec:
             # reach a mirror or a private registry.
             - name: VERIFICATION_IMAGE
               value: "{{ agentic_verification_image | default('') }}"
+            # Limits the controller's use of Secrets, ServiceAccounts, Roles and
+            # RoleBindings to this namespace, matching the namespaced
+            # agentic-controller-role. Without it the controller watches Secrets
+            # cluster-wide, which that Role forbids, and exits.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           ports:
             - containerPort: 8081
               name: health

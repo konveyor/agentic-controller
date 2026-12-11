@@ -31,6 +31,7 @@ const (
 
 	labelComponent     = "app.kubernetes.io/component"
 	kindServiceAccount = "ServiceAccount"
+	kindRole           = "Role"
 )
 
 // ensureEnumeratorRBAC makes the enumerator's identity exist in ns.
@@ -39,6 +40,14 @@ const (
 // legitimate way to run it. That is reported as a message naming the objects to
 // create rather than as a failure to retry, because retrying will not fix it.
 func (r *SkillCollectionReconciler) ensureEnumeratorRBAC(ctx context.Context, ns string) error {
+	// Creating the identity by hand is no way out here, unlike a refusal from
+	// the cluster below: the controller cannot read it back to know it is there.
+	if r.OwnNamespace.excludes(ns) {
+		return terminal("the controller may use ServiceAccounts, Roles and RoleBindings only in namespace %q, "+
+			"so it cannot give the enumeration Job an identity in %q; create this SkillCollection in %q",
+			r.OwnNamespace, ns, r.OwnNamespace)
+	}
+
 	labels := map[string]string{
 		labelManagedBy: managedByLabel,
 		labelComponent: enumeratorRoleName,
@@ -85,7 +94,7 @@ func (r *SkillCollectionReconciler) ensureEnumeratorRBAC(ctx context.Context, ns
 			binding.Labels = labels
 			binding.RoleRef = rbacv1.RoleRef{
 				APIGroup: rbacv1.GroupName,
-				Kind:     "Role",
+				Kind:     kindRole,
 				Name:     enumeratorRoleName,
 			}
 			binding.Subjects = []rbacv1.Subject{subject}
@@ -96,7 +105,7 @@ func (r *SkillCollectionReconciler) ensureEnumeratorRBAC(ctx context.Context, ns
 		// binding exists, so name the conflict instead of retrying it. Adding
 		// to the subjects rather than replacing them, for the same reason the
 		// labels are left alone: this object may not be ours.
-		if binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != enumeratorRoleName {
+		if binding.RoleRef.Kind != kindRole || binding.RoleRef.Name != enumeratorRoleName {
 			return fmt.Errorf(
 				"RoleBinding %s/%s already binds %s %q, and roleRef cannot be changed; "+
 					"delete it, or bind %q to Role %q yourself",

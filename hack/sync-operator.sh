@@ -12,16 +12,22 @@
 # What it renders:
 #   CRDs       config/crd/bases/konveyor.io_*.yaml -> helm/templates/crds/ (verbatim)
 #   RBAC       config/rbac/{role,leader_election_role,metrics_reader_role}.yaml -> helm/templates/rbac/
-#                agentic_{cluster_role,leader_election_role,metrics_reader_role}.yaml; metadata.name
-#                renamed to avoid colliding with the operator's own roles
+#                agentic_{cluster_role,role,leader_election_role,metrics_reader_role}.yaml;
+#                metadata.name renamed to avoid colliding with the operator's own roles.
+#                role.yaml holds both the ClusterRole and the namespaced Role.
+#                agentic_role_binding.yaml, which binds that Role, is written with it.
 #   operands   config/operator/*.yaml.j2 -> roles/tackle/templates/agentic/ (verbatim)
 #   defaults   config/defaults/*.yaml -> roles/tackle/templates/agentic/defaults/ (verbatim)
 #
 # It does NOT run `make bundle`; the workflow does that in the operator checkout
-# so the ClusterServiceVersion reflects any CRD/RBAC change. The RBAC binding and
-# ServiceAccount files are operator-authored (they reference the operator's
-# release namespace and SA name) and are intentionally left alone. The controller
-# roles and metrics-reader role are re-rendered.
+# so the ClusterServiceVersion reflects any CRD/RBAC change. The ServiceAccounts
+# and the other RBAC bindings are operator-authored (they reference the
+# operator's release namespace and SA name) and are intentionally left alone. The
+# controller roles and metrics-reader role are re-rendered.
+#
+# config/all-namespaces is deliberately not exported. The operand shares its
+# namespace with the workloads it serves, so that grant would hand cluster-admin
+# to anyone who can edit there.
 #
 # Usage: hack/sync-operator.sh <path-to-operator-checkout>
 
@@ -49,28 +55,38 @@ mkdir -p "${crd_dir}"
 rm -f "${crd_dir}"/konveyor.io_*.yaml
 cp "${REPO_ROOT}"/config/crd/bases/konveyor.io_*.yaml "${crd_dir}/"
 
-# RBAC roles -- rename metadata.name and strip the kustomize labels block, then
-# prepend a banner so nobody hand-edits the generated file. This is a purely
-# textual edit (not a YAML reserialization), so the rules stay byte-for-byte
-# identical to the source: the synced file only changes when the rules do.
+# RBAC roles -- pick the document of one kind, rename metadata.name and strip the
+# kustomize labels block, then prepend a banner so nobody hand-edits the
+# generated file. This is a purely textual edit (not a YAML reserialization), so
+# the rules stay byte-for-byte identical to the source: the synced file only
+# changes when the rules do.
 render_role() {
-  local src="$1" dst="$2" oldname="$3" newname="$4" header="$5"
+  local src="$1" dst="$2" kind="$3" oldname="$4" newname="$5" header="$6"
   {
     printf -- '---\n%s\n' "${header}"
     # Purely textual transform, done in one awk pass so it is robust to where
     # controller-gen places metadata keys:
+    #   - keep only the document of the wanted kind: controller-gen writes the
+    #     ClusterRole and the namespaced Role into the same file;
     #   - drop everything above `apiVersion:` (the source's --- and comments);
     #   - drop a `metadata.labels:` block wherever it sits -- the `  labels:`
     #     line and its more-indented children, stopping at the next key indented
     #     two spaces or less, so the rules body is never touched even if labels
     #     were to follow `name:`;
+    #   - drop the `namespace: system` placeholder kustomize rewrites, so the
+    #     operator's install namespace applies;
     #   - rename metadata.name to avoid colliding with the operator's own role.
-    awk -v oldname="${oldname}" -v newname="${newname}" '
+    awk -v kind="${kind}" -v oldname="${oldname}" -v newname="${newname}" '
+      function flush() { if (wanted) printf "%s", doc; doc = ""; wanted = started = inlabels = 0 }
+      $0 == "---" { flush(); next }
       !started { if ($0 ~ /^apiVersion:/) started = 1; else next }
       inlabels { if ($0 ~ /^   /) next; inlabels = 0 }
       $0 == "  labels:" { inlabels = 1; next }
-      $0 == "  name: " oldname { print "  name: " newname; next }
-      { print }
+      $0 == "  namespace: system" { next }
+      $0 == "kind: " kind { wanted = 1 }
+      $0 == "  name: " oldname { $0 = "  name: " newname }
+      { doc = doc $0 "\n" }
+      END { flush() }
     ' "${src}"
   } > "${dst}"
   # Guard the exact-match rename above: if controller-gen ever reformats the
@@ -81,7 +97,7 @@ render_role() {
   # byte-for-byte identical to the source; this check restores the safety yq
   # would have given.)
   if ! grep -qx "  name: ${newname}" "${dst}"; then
-    echo "error: RBAC rename '${oldname}' -> '${newname}' did not apply to ${src##*/};" \
+    echo "error: RBAC rename '${oldname}' -> '${newname}' did not apply to the ${kind} in ${src##*/};" \
          "controller-gen output format may have changed -- update render_role in $(basename "$0")." >&2
     exit 1
   fi
@@ -92,15 +108,56 @@ mkdir -p "${rbac_dir}"
 render_role \
   "${REPO_ROOT}/config/rbac/role.yaml" \
   "${rbac_dir}/agentic_cluster_role.yaml" \
+  "ClusterRole" \
   "manager-role" \
   "agentic-controller-manager-role" \
   "# Synced from konveyor/agentic-controller config/rbac/role.yaml (manager-role).
 # metadata.name is renamed to avoid colliding with the operator's own
 # manager-role. Rules are otherwise verbatim; do not hand-edit -- update by
-# re-syncing from agentic-controller."
+# re-syncing from agentic-controller.
+#
+# Secrets, ServiceAccounts, Roles and RoleBindings are in agentic_role.yaml."
+render_role \
+  "${REPO_ROOT}/config/rbac/role.yaml" \
+  "${rbac_dir}/agentic_role.yaml" \
+  "Role" \
+  "manager-role" \
+  "agentic-controller-role" \
+  "# Synced from konveyor/agentic-controller config/rbac/role.yaml (manager-role,
+# the namespaced Role). Do not hand-edit -- update by re-syncing from
+# agentic-controller.
+#
+# Held here rather than in agentic_cluster_role.yaml because, cluster-wide, they
+# lead to cluster-admin: the controller's ServiceAccount shares a namespace with
+# the operand, so anyone who can edit there can mint its token. The controller
+# keeps its use of them to its own namespace through POD_NAMESPACE, set in the
+# synced Deployment template."
+
+# Binds the Role above. Written here rather than left to the operator so the two
+# arrive together: without it the controller has no access to Secrets at all. The
+# ServiceAccount is the operator's. Its namespace is omitted, as in the
+# leader-election binding, and defaults to the install namespace.
+cat > "${rbac_dir}/agentic_role_binding.yaml" <<'EOF'
+---
+# Synced from konveyor/agentic-controller hack/sync-operator.sh. Do not
+# hand-edit -- update by re-syncing.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentic-controller-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentic-controller-role
+subjects:
+- kind: ServiceAccount
+  name: agentic-controller
+EOF
+
 render_role \
   "${REPO_ROOT}/config/rbac/leader_election_role.yaml" \
   "${rbac_dir}/agentic_leader_election_role.yaml" \
+  "Role" \
   "leader-election-role" \
   "agentic-controller-leader-election-role" \
   "# Synced from konveyor/agentic-controller config/rbac/leader_election_role.yaml
@@ -113,6 +170,7 @@ render_role \
 render_role \
   "${REPO_ROOT}/config/rbac/metrics_reader_role.yaml" \
   "${rbac_dir}/agentic_metrics_reader_role.yaml" \
+  "ClusterRole" \
   "metrics-reader" \
   "agentic-controller-metrics-reader" \
   "# Synced from konveyor/agentic-controller config/rbac/metrics_reader_role.yaml.

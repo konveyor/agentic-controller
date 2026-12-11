@@ -51,6 +51,10 @@ type SkillCollectionReconciler struct {
 	// It writes SkillCards, so it needs more than the controller's own Job
 	// permissions; see the trust boundary in skillcollection_enumerate.go.
 	EnumerationServiceAccount string
+
+	// OwnNamespace, when set, is the only namespace the enumeration Job's
+	// identity can be created in.
+	OwnNamespace OwnNamespace
 }
 
 // +kubebuilder:rbac:groups=konveyor.io,resources=skillcollections,verbs=get;list;watch;create;update;patch;delete
@@ -60,9 +64,10 @@ type SkillCollectionReconciler struct {
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // The enumeration Job runs in the collection's namespace and needs an identity
 // there. Kubernetes forbids granting what the granter lacks, so the Role this
-// creates can only ever carry the SkillCard permissions above.
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
+// creates can only ever carry the SkillCard permissions above. Granted in the
+// controller's own namespace rather than cluster-wide; see OwnNamespace.
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,namespace=system,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,namespace=system,verbs=get;list;watch;create;update;patch
 
 // Reconcile handles SkillCollection reconciliation.
 //

@@ -194,9 +194,20 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
+	// Set from the downward API where the controller is granted Secrets and RBAC
+	// in its own namespace only. Unset, as when running from a host or through
+	// config/default, they are used in every namespace.
+	ownNamespace := controller.OwnNamespace(os.Getenv("POD_NAMESPACE"))
+	if ownNamespace == "" {
+		setupLog.Info("POD_NAMESPACE is unset: using Secrets, ServiceAccounts, Roles and RoleBindings in every namespace")
+	} else {
+		setupLog.Info("Using Secrets, ServiceAccounts, Roles and RoleBindings in one namespace only",
+			"namespace", ownNamespace)
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  cache.Options{ByObject: controller.SandboxPodCacheOptions()},
+		Cache:                  cache.Options{ByObject: controller.CacheOptions(ownNamespace)},
 		Metrics:                metricsServerOptions,
 		PprofBindAddress:       pprofAddr,
 		WebhookServer:          webhookServer,
@@ -252,6 +263,7 @@ func main() {
 		// Both run the controller's own image. ENUMERATION_IMAGE stays as an
 		// override for anyone who needs the Job to differ.
 		EnumerationImage: cmp.Or(os.Getenv("ENUMERATION_IMAGE"), skillLoaderImage),
+		OwnNamespace:     ownNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "SkillCollection")
 		os.Exit(1)
@@ -266,6 +278,7 @@ func main() {
 		// reach a mirror, a private registry, or a locally built arm64
 		// agent image.
 		VerificationImage: os.Getenv("VERIFICATION_IMAGE"),
+		OwnNamespace:      ownNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "Gateway")
 		os.Exit(1)
@@ -281,6 +294,7 @@ func main() {
 		Client:           mgr.GetClient(),
 		Scheme:           mgr.GetScheme(),
 		SkillLoaderImage: skillLoaderImage,
+		OwnNamespace:     ownNamespace,
 	}
 	if agentRunTTL > 0 {
 		agentRunReconciler.DefaultTTLAfterFinished = &agentRunTTL

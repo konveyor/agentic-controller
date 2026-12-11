@@ -204,13 +204,23 @@ kubectl get pods -n agentic-controller-system
 > **Upgrading a running controller:** rerun `make deploy IMG=$IMG` rather
 > than restarting the pod or patching the Deployment's image. Two things are
 > versioned with the image and only `make deploy` re-applies them: the
-> manager ClusterRole, and the `SKILL_LOADER_IMAGE` env var (the image
+> manager roles, and the `SKILL_LOADER_IMAGE` env var (the image
 > carrying `/skill-loader`, normally the controller's own — kustomize keeps
 > it equal to the manager image). A bare `kubectl rollout restart` onto a
-> newer image crash-loops on the missing env var, and a stale ClusterRole
+> newer image crash-loops on the missing env var, and a stale role
 > shows up as `Failed to watch ... forbidden` in the controller log. If you
 > manage the Deployment outside kustomize, set `SKILL_LOADER_IMAGE` to the
 > manager image yourself.
+
+> **Which namespaces the controller serves.** `make deploy` keeps the
+> controller in a namespace of its own and lets it serve every other one,
+> which takes cluster-wide access to Secrets, ServiceAccounts, Roles and
+> RoleBindings. Anyone who can run a pod in `agentic-controller-system` can
+> use that access, so keep that namespace to administrators. The operator
+> installs the controller next to the resources it serves and grants those
+> kinds there only; `POD_NAMESPACE` on the Deployment tells the controller to
+> stay inside. For the same in an overlay of your own, leave out
+> `config/all-namespaces`.
 
 Deploy the default domain resources — the SkillCards and SkillCollection
 that make up the skill catalog, plus the Agents and the
@@ -726,8 +736,9 @@ means one or both of:
 - The Agents, Gateways, and credential Secrets were created in another
   namespace (often whatever the kubectl context defaulted to). Hub cannot
   see them from `konveyor-tackle`. Recreate them in the Hub namespace with
-  the `-n "$KONVEYOR_NS"` commands above; the cluster-scoped controller
-  reconciles them wherever they are.
+  the `-n "$KONVEYOR_NS"` commands above. A controller from `make deploy`
+  reconciles them wherever they are; the operator's serves only the Hub
+  namespace, and a Gateway elsewhere reports `NamespaceNotPermitted`.
 
 Confirm with `kubectl auth can-i list agents.konveyor.io
 --as=system:serviceaccount:konveyor-tackle:tackle-hub -n konveyor-tackle`

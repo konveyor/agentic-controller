@@ -1,0 +1,52 @@
+# Lets the controller serve namespaces other than its own.
+#
+# config/rbac and config/manager grant and use Secrets, ServiceAccounts, Roles
+# and RoleBindings in the controller's own namespace only, which is how the
+# operator installs it: next to the resources it serves. A standalone install
+# puts the controller in a namespace of its own and the Gateways, AgentRuns and
+# SkillCollections somewhere else, so it needs those kinds everywhere.
+#
+# That makes the controller's ServiceAccount equivalent to cluster-admin, which
+# is tolerable only while nobody else can run pods in its namespace. Do not use
+# this component where the controller shares a namespace with its workloads.
+#
+# The grant and the environment variable have to move together. Dropping this
+# component from an overlay removes both.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- cluster_role.yaml
+- cluster_role_binding.yaml
+
+patches:
+# Unset, the controller uses these kinds in every namespace.
+- target:
+    kind: Deployment
+    name: controller-manager
+  patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: controller-manager
+    spec:
+      template:
+        spec:
+          containers:
+          - name: manager
+            env:
+            - name: POD_NAMESPACE
+              $patch: delete
+
+# The rules are the namespaced Role's, copied rather than repeated so the two
+# cannot drift when controller-gen changes them.
+replacements:
+- source:
+    kind: Role
+    name: manager-role
+    fieldPath: rules
+  targets:
+  - select:
+      kind: ClusterRole
+      name: manager-all-namespaces-role
+    fieldPaths:
+    - rules
