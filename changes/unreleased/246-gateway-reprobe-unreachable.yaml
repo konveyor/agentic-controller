@@ -1,0 +1,7 @@
+kind: bugfix
+description: >
+  A Gateway that lands on EndpointUnreachable, answers 502, 503 or 504, or
+  fails a probe without a diagnostic is probed again with a backoff of one to
+  thirty minutes instead of staying failed until its spec or credential
+  changes, so a Gateway applied before the service it points at has finished
+  rolling out recovers on its own.

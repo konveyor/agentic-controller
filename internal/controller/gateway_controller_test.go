@@ -354,7 +354,7 @@ var _ = Describe("Gateway Controller", func() {
 			secretName = "llm-secret-fail"
 		)
 
-		It("should set Ready=False with ConnectionFailed", func() {
+		It("should set Ready=False with EndpointUnreachable when the Job leaves no diagnostic", func() {
 			secret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      secretName,
@@ -397,7 +397,7 @@ var _ = Describe("Gateway Controller", func() {
 			)
 			Expect(k8sClient.Status().Update(ctx, &job)).To(Succeed())
 
-			By("verifying the gateway is NotReady with ConnectionFailed")
+			By("verifying the gateway is NotReady with EndpointUnreachable")
 			gwKey := types.NamespacedName{Name: name, Namespace: testNamespace}
 			Eventually(func(g Gomega) {
 				var fetched konveyoriov1alpha1.Gateway
@@ -408,7 +408,7 @@ var _ = Describe("Gateway Controller", func() {
 				readyCond := meta.FindStatusCondition(fetched.Status.Conditions, ConditionTypeReady)
 				g.Expect(readyCond).NotTo(BeNil())
 				g.Expect(readyCond.Status).To(Equal(metav1.ConditionFalse))
-				g.Expect(readyCond.Reason).To(Equal("ConnectionFailed"))
+				g.Expect(readyCond.Reason).To(Equal("EndpointUnreachable"))
 			}, timeout, interval).Should(Succeed())
 
 			Expect(k8sClient.Delete(ctx, gateway)).To(Succeed())
@@ -435,6 +435,11 @@ var _ = Describe("Gateway Controller", func() {
 		It("surfaces a generic non-2xx response (HTTP 500)", func() {
 			verifyWithPodDiagnostic("llm-ctrl-500", "llm-secret-500", testEndpoint,
 				"http code=500", false, "ConnectionFailed", "HTTP 500")
+		})
+
+		It("retries a backend that is not ready yet (HTTP 503)", func() {
+			verifyWithPodDiagnostic("llm-ctrl-503", "llm-secret-503", testEndpoint,
+				"http code=503", false, "EndpointUnreachable", "HTTP 503")
 		})
 
 		It("surfaces the HTTP code on success", func() {

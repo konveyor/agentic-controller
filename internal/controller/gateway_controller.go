@@ -25,6 +25,8 @@ import (
 	"hash"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -98,6 +100,10 @@ const (
 	reasonAuthenticationFailed = "AuthenticationFailed"
 	reasonEndpointUnreachable  = "EndpointUnreachable"
 
+	// reasonVerifying is the Ready-condition reason while a verification Job
+	// is outstanding.
+	reasonVerifying = "Verifying"
+
 	// reasonVerificationSkipped marks a Gateway the controller deliberately
 	// did not probe because its provider exposes no OpenAI-compatible surface
 	// (see providersWithoutModelsProbe). Ready is True so the Gateway is
@@ -120,6 +126,11 @@ type GatewayReconciler struct {
 	// terminated container status. Set from mgr.GetAPIReader() in
 	// SetupWithManager.
 	apiReader client.Reader
+
+	// lastProbe remembers when this controller last saw a probe finish for
+	// each Gateway (types.NamespacedName to time.Time), so the reprobe wait
+	// does not rely only on status.lastProbeTime.
+	lastProbe sync.Map
 
 	// VerificationImage overrides the container image used for
 	// connectivity verification Jobs. Defaults to DefaultVerificationImage.
@@ -145,6 +156,9 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	var gateway konveyoriov1alpha1.Gateway
 	if err := r.Get(ctx, req.NamespacedName, &gateway); err != nil {
+		if errors.IsNotFound(err) {
+			r.lastProbe.Delete(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -245,9 +259,19 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	// Step 2b: If already verified (or failed) for the current generation and
-	// the credential it was verified against, skip re-verification.
+	// the credential it was verified against, skip re-verification. An
+	// unreachable endpoint is the exception: it says nothing about the
+	// Gateway itself, only that the service was not answering when probed
+	// (typically because it was applied alongside the Gateway and had not
+	// rolled out yet), so it is probed again once the retry interval has
+	// passed (#246).
 	if settled && isTerminalReadyReason(readyCond.Reason) {
-		return ctrl.Result{}, nil
+		if readyCond.Reason != reasonEndpointUnreachable {
+			return ctrl.Result{}, nil
+		}
+		if wait := r.reprobeWait(&gateway, readyCond); wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, nil
+		}
 	}
 
 	// Clean up verification Jobs from prior generations and prior credentials.
@@ -276,7 +300,7 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				Type:               ConditionTypeReady,
 				Status:             metav1.ConditionFalse,
 				ObservedGeneration: gateway.Generation,
-				Reason:             "Verifying",
+				Reason:             reasonVerifying,
 				Message:            "Connectivity verification in progress",
 			})
 			return r.patchStatus(ctx, &gateway, original)
@@ -310,24 +334,81 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			Reason:             reason,
 			Message:            message,
 		})
+		// The reprobe wait in step 2b is measured from here, not from the
+		// Ready condition: a retried probe that stays False is not a
+		// transition, so lastTransitionTime must keep the time the Gateway
+		// first went down.
+		probed := metav1.Now()
+		gateway.Status.LastProbeTime = &probed
+
+		r.lastProbe.Store(req.NamespacedName, probed.Time)
 
 		// Clean up the completed Job.
 		if err := r.Delete(ctx, &job, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
 			logger.Error(err, "Failed to delete verification Job")
 		}
-	} else {
-		// Job still running.
-		gateway.Status.ConnectionVerified = false
-		meta.SetStatusCondition(&gateway.Status.Conditions, metav1.Condition{
-			Type:               ConditionTypeReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: gateway.Generation,
-			Reason:             "Verifying",
-			Message:            "Connectivity verification in progress",
-		})
+
+		// A retryable outcome asks to be reconciled again on its own, so
+		// the next probe does not depend on lastProbeTime having been
+		// persisted (an older CRD prunes the field).
+		res, err := r.patchStatus(ctx, &gateway, original)
+		if err == nil && reason == reasonEndpointUnreachable {
+			res.RequeueAfter = reprobeInterval(gateway.Status.Conditions)
+		}
+		return res, err
 	}
 
+	// Job still running.
+	gateway.Status.ConnectionVerified = false
+	meta.SetStatusCondition(&gateway.Status.Conditions, metav1.Condition{
+		Type:               ConditionTypeReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: gateway.Generation,
+		Reason:             reasonVerifying,
+		Message:            "Connectivity verification in progress",
+	})
+
 	return r.patchStatus(ctx, &gateway, original)
+}
+
+// gatewayReverifyInterval is the shortest time a Gateway stays at
+// EndpointUnreachable before the controller probes it again. Short enough
+// that a service which was still rolling out when the Gateway was applied is
+// picked up without anyone touching the Gateway.
+const gatewayReverifyInterval = time.Minute
+
+// gatewayReverifyMaxInterval caps the backoff, so a Gateway whose endpoint is
+// really gone costs at most one short-lived Job every half hour.
+const gatewayReverifyMaxInterval = 30 * time.Minute
+
+// reprobeInterval is the wait before the next probe of an unreachable
+// Gateway: half the time it has been down, between gatewayReverifyInterval
+// and gatewayReverifyMaxInterval. The down time is read from the Ready
+// condition's lastTransitionTime, which only moves on a real status change.
+func reprobeInterval(conditions []metav1.Condition) time.Duration {
+	interval := gatewayReverifyInterval
+	if ready := meta.FindStatusCondition(conditions, ConditionTypeReady); ready != nil {
+		interval = max(interval, time.Since(ready.LastTransitionTime.Time)/2)
+	}
+	return min(interval, gatewayReverifyMaxInterval)
+}
+
+// reprobeWait returns how much longer an unreachable Gateway has to wait
+// before it is probed again, or zero when it is due. The wait runs from the
+// later of the persisted lastProbeTime and the time this controller last saw
+// a probe finish, so it holds even when the field was pruned by an older CRD.
+// Without either it falls back to the transition time.
+func (r *GatewayReconciler) reprobeWait(gateway *konveyoriov1alpha1.Gateway, ready *metav1.Condition) time.Duration {
+	probedAt := ready.LastTransitionTime.Time
+	if gateway.Status.LastProbeTime != nil {
+		probedAt = gateway.Status.LastProbeTime.Time
+	}
+	if v, ok := r.lastProbe.Load(client.ObjectKeyFromObject(gateway)); ok {
+		if seen := v.(time.Time); seen.After(probedAt) {
+			probedAt = seen
+		}
+	}
+	return reprobeInterval(gateway.Status.Conditions) - time.Since(probedAt)
 }
 
 // knownProviders is the set of provider identifiers (normalized form) the
@@ -762,6 +843,14 @@ func gatewayVerifyReason(diag, endpoint, jobName string, succeeded bool) (reason
 					endpoint, code)
 			}
 		case "http":
+			// A 502, 503 or 504 from a Route or ingress means the backend is
+			// not answering yet, which clears up on its own like an
+			// unreachable endpoint, so it is retried.
+			if code == "502" || code == "503" || code == "504" {
+				return reasonEndpointUnreachable, fmt.Sprintf(
+					"Endpoint %s/v1/models returned HTTP %s - the backend is not ready, will retry",
+					endpoint, code)
+			}
 			if code != "" {
 				return reasonConnectionFailed, fmt.Sprintf(
 					"Endpoint %s/v1/models returned HTTP %s", endpoint, code)
@@ -772,6 +861,12 @@ func gatewayVerifyReason(diag, endpoint, jobName string, succeeded bool) (reason
 		}
 	}
 
+	// A Job that failed without leaving a diagnostic, for example one that
+	// timed out, says nothing about the Gateway, so it is retried.
+	if len(fields) == 0 {
+		return reasonEndpointUnreachable, fmt.Sprintf(
+			"Verification Job %q failed without a diagnostic, will retry", jobName)
+	}
 	return reasonConnectionFailed, fmt.Sprintf("Verification Job %q failed", jobName)
 }
 

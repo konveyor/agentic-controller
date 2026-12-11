@@ -180,6 +180,7 @@ func TestGatewayVerificationProbeDiagnostic(t *testing.T) {
 
 func TestGatewayVerifyReason(t *testing.T) {
 	const ep = "https://api.example.com"
+	const willRetry = "will retry"
 
 	tests := []struct {
 		name       string
@@ -200,7 +201,10 @@ func TestGatewayVerifyReason(t *testing.T) {
 		{"unreachable timeout", "unreachable rc=28", false, reasonEndpointUnreachable, "timed out", ""},
 		{"unreachable dns", "unreachable rc=6", false, reasonEndpointUnreachable, "resolve host", ""},
 		{"unreachable refused", "unreachable rc=7", false, reasonEndpointUnreachable, "refused", ""},
-		{"failure no diag", "", false, reasonConnectionFailed, "failed", ""},
+		{"bad gateway", "http code=502", false, reasonEndpointUnreachable, willRetry, ""},
+		{"service unavailable", "http code=503", false, reasonEndpointUnreachable, willRetry, ""},
+		{"gateway timeout", "http code=504", false, reasonEndpointUnreachable, willRetry, ""},
+		{"failure no diag", "", false, reasonEndpointUnreachable, willRetry, ""},
 		{"unrecognized diag", "weird output", false, reasonConnectionFailed, "failed", ""},
 	}
 
