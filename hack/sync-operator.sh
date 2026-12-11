@@ -14,7 +14,8 @@
 #   RBAC       config/rbac/{role,leader_election_role,metrics_reader_role}.yaml -> helm/templates/rbac/
 #                agentic_{cluster_role,role,leader_election_role,metrics_reader_role}.yaml;
 #                metadata.name renamed to avoid colliding with the operator's own roles.
-#                role.yaml holds both the ClusterRole and the namespaced Role.
+#                role.yaml holds both the ClusterRole and the namespaced Role,
+#                and nearly every rule is in the Role.
 #                agentic_role_binding.yaml, which binds that Role, is written with it.
 #   operands   config/operator/*.yaml.j2 -> roles/tackle/templates/agentic/ (verbatim)
 #   defaults   config/defaults/*.yaml -> roles/tackle/templates/agentic/defaults/ (verbatim)
@@ -116,7 +117,8 @@ render_role \
 # manager-role. Rules are otherwise verbatim; do not hand-edit -- update by
 # re-syncing from agentic-controller.
 #
-# Secrets, ServiceAccounts, Roles and RoleBindings are in agentic_role.yaml."
+# Only what cannot be granted in a namespace: the two cluster-scoped review kinds
+# that protect the metrics endpoint. The rest is in agentic_role.yaml."
 render_role \
   "${REPO_ROOT}/config/rbac/role.yaml" \
   "${rbac_dir}/agentic_role.yaml" \
@@ -127,15 +129,13 @@ render_role \
 # the namespaced Role). Do not hand-edit -- update by re-syncing from
 # agentic-controller.
 #
-# Held here rather than in agentic_cluster_role.yaml because, cluster-wide, they
-# lead to cluster-admin: the controller's ServiceAccount shares a namespace with
-# the operand, so anyone who can edit there can mint its token. The controller
-# keeps its use of them to its own namespace through POD_NAMESPACE, set in the
-# synced Deployment template."
+# The controller serves the install namespace and no other. POD_NAMESPACE, set in
+# the synced Deployment template, keeps its watches there to match: the two have
+# to change together, or the controller reconciles nothing."
 
 # Binds the Role above. Written here rather than left to the operator so the two
-# arrive together: without it the controller has no access to Secrets at all. The
-# ServiceAccount is the operator's. Its namespace is omitted, as in the
+# arrive together: without it the controller has no access to anything it serves.
+# The ServiceAccount is the operator's. Its namespace is omitted, as in the
 # leader-election binding, and defaults to the install namespace.
 cat > "${rbac_dir}/agentic_role_binding.yaml" <<'EOF'
 ---

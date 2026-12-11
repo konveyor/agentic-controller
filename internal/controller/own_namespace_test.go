@@ -22,7 +22,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -55,50 +54,40 @@ const (
 	otherNS = "somewhere-else"
 
 	managerRoleName = "manager-role"
+	kindClusterRole = "ClusterRole"
 
 	// ownNSFixture names every object these tests create but the orphan Pod.
 	ownNSFixture = "fixture"
+
+	// orphan names a Pod left behind by an AgentRun that no longer exists.
+	orphan = "orphan"
 )
 
 func TestCacheOptions(t *testing.T) {
-	// Keyed by type, because the cache options are keyed by pointer.
-	namespacesByKind := func(own OwnNamespace) map[string][]string {
-		s := ownNamespaceScheme(t)
-		got := map[string][]string{}
-		for obj, opts := range CacheOptions(own) {
-			gvks, _, err := s.ObjectKinds(obj)
-			if err != nil {
-				t.Fatal(err)
+	for _, tc := range []struct {
+		name, namespace string
+		want            map[string]cache.Config
+	}{
+		{"unset serves every namespace", "", nil},
+		{"set serves that one", ownNS, map[string]cache.Config{ownNS: {}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			opts := CacheOptions(tc.namespace)
+			g.Expect(opts.DefaultNamespaces).To(Equal(tc.want))
+			// An entry naming namespaces of its own would not take the default.
+			g.Expect(opts.ByObject).NotTo(BeEmpty())
+			for obj, byObject := range opts.ByObject {
+				g.Expect(byObject.Namespaces).To(BeNil(), "%T", obj)
 			}
-			namespaces := []string{}
-			for ns := range opts.Namespaces {
-				namespaces = append(namespaces, ns)
-			}
-			got[gvks[0].Kind] = namespaces
-		}
-		return got
+		})
 	}
-
-	t.Run("unset leaves every kind in every namespace", func(t *testing.T) {
-		g := NewWithT(t)
-		g.Expect(namespacesByKind("")).To(Equal(map[string][]string{"Pod": {}}))
-	})
-	t.Run("set limits the namespaced kinds and nothing else", func(t *testing.T) {
-		g := NewWithT(t)
-		g.Expect(namespacesByKind(ownNS)).To(Equal(map[string][]string{
-			"Pod":              {},
-			"Secret":           {ownNS},
-			kindServiceAccount: {ownNS},
-			kindRole:           {ownNS},
-			"RoleBinding":      {ownNS},
-		}))
-	})
 }
 
 // The controllers run here as a user holding exactly what config/rbac/role.yaml
 // grants, against an API server that enforces it. That covers what the cache
-// options alone cannot: that nothing reaches for these kinds another way.
-func TestControllersUnderNamespacedRole(t *testing.T) {
+// options alone cannot: that nothing reaches outside the namespace another way.
+func TestControllersUnderManagerRoles(t *testing.T) {
 	g := NewWithT(t)
 	s := ownNamespaceScheme(t)
 
@@ -115,109 +104,70 @@ func TestControllersUnderNamespacedRole(t *testing.T) {
 	})
 	admin, err := client.New(adminCfg, client.Options{Scheme: s})
 	g.Expect(err).NotTo(HaveOccurred())
+	userConfig := func(name string) *rest.Config {
+		user, err := env.AddUser(envtest.User{Name: name}, nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		return user.Config()
+	}
 
 	for _, ns := range []string{ownNS, otherNS} {
 		g.Expect(admin.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 	}
-	const user = "agentic-controller"
-	grantManagerRoles(t, admin, user)
-	controllerUser, err := env.AddUser(envtest.User{Name: user}, nil)
-	g.Expect(err).NotTo(HaveOccurred())
-	cfg := controllerUser.Config()
+	const limitedUser, widenedUser = "limited", "widened"
+	grantManagerRoles(t, admin, limitedUser)
+	widenManagerRole(t, admin, widenedUser)
+	limited, widened := userConfig(limitedUser), userConfig(widenedUser)
 
-	// Why the cache has to be limited: the same user and grants as below, and
-	// only the cache differs. The error names whichever controller gave up
-	// first, not the kind that was forbidden, because each one waits for the
-	// whole cache.
-	t.Run("a cluster-wide cache cannot start", func(t *testing.T) {
+	// Why the two have to agree. Only the cache is started: a manager in this
+	// state waits for it forever, and cancelling its context does not stop it.
+	t.Run("a Role is not enough for every namespace", func(t *testing.T) {
 		g := NewWithT(t)
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		defer cancel()
-		err := newManagerAs(t, cfg, "").Start(ctx)
-		g.Expect(err).To(MatchError(ContainSubstring("timed out waiting for cache to be synced")))
-		g.Expect(ctx.Err()).NotTo(HaveOccurred(), "the manager should give up by itself")
+		syncs := func(namespace string) bool {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			opts := CacheOptions(namespace)
+			opts.Scheme = s
+			c, err := cache.New(limited, opts)
+			g.Expect(err).NotTo(HaveOccurred())
+			_, err = c.GetInformer(ctx, &konveyoriov1alpha1.AgentRun{}, cache.BlockUntilSynced(false))
+			g.Expect(err).NotTo(HaveOccurred())
+			go c.Start(ctx) //nolint:errcheck
+			return c.WaitForCacheSync(ctx)
+		}
+		g.Expect(syncs(ownNS)).To(BeTrue())
+		g.Expect(syncs("")).To(BeFalse())
 	})
 
+	// Created first, so they have had at least as long to be picked up as
+	// everything the next subtest waits for.
+	createFixtures(t, admin, otherNS)
+
+	t.Run("a Role is enough for its own namespace", func(t *testing.T) {
+		startManager(t, newManagerAs(t, limited, ownNS))
+		createFixtures(t, admin, ownNS)
+		expectServed(t, admin, ownNS)
+		expectIgnored(t, admin, otherNS)
+	})
+
+	// The other setting, as config/all-namespaces applies it. The objects are
+	// the ones ignored above.
+	t.Run("the widened Role is enough for every namespace", func(t *testing.T) {
+		startManager(t, newManagerAs(t, widened, ""))
+		expectServed(t, admin, otherNS)
+	})
+}
+
+// startManager runs mgr until the test ends.
+func startManager(t *testing.T, mgr ctrl.Manager) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan error, 1)
-	mgr := newManagerAs(t, cfg, ownNS)
 	go func() { stopped <- mgr.Start(ctx) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-stopped; err != nil {
 			t.Errorf("manager stopped with: %v", err)
 		}
-	})
-
-	t.Run("an AgentRun gets its Secret", func(t *testing.T) {
-		g := NewWithT(t)
-		createGateway(t, admin, ownNS)
-		g.Eventually(readyReason).WithArguments(t, admin, ownNS, &konveyoriov1alpha1.Gateway{}).
-			WithTimeout(20 * time.Second).Should(Equal(reasonVerificationSkipped))
-
-		g.Expect(admin.Create(t.Context(), &konveyoriov1alpha1.Agent{
-			ObjectMeta: metav1.ObjectMeta{Name: ownNSFixture, Namespace: ownNS},
-			Spec:       konveyoriov1alpha1.AgentSpec{Image: testAgentImage},
-		})).To(Succeed())
-		g.Expect(admin.Create(t.Context(), &konveyoriov1alpha1.AgentRun{
-			ObjectMeta: metav1.ObjectMeta{Name: ownNSFixture, Namespace: ownNS},
-			Spec:       konveyoriov1alpha1.AgentRunSpec{AgentRef: ownNSFixture, Gateway: ownNSFixture},
-		})).To(Succeed())
-
-		g.Eventually(func(g Gomega) {
-			var run konveyoriov1alpha1.AgentRun
-			g.Expect(admin.Get(t.Context(), client.ObjectKey{Namespace: ownNS, Name: ownNSFixture}, &run)).To(Succeed())
-			g.Expect(run.Status.SandboxName).NotTo(BeEmpty(), "conditions: %v", run.Status.Conditions)
-			g.Expect(run.Status.SecretKeyRef).NotTo(BeNil())
-			var secret corev1.Secret
-			g.Expect(admin.Get(t.Context(),
-				client.ObjectKey{Namespace: ownNS, Name: run.Status.SecretKeyRef.Name}, &secret)).To(Succeed())
-			g.Expect(secret.Data).To(HaveKey("secret-key"))
-		}).WithTimeout(20 * time.Second).Should(Succeed())
-	})
-
-	// Creating a Role is also subject to the API server's escalation check, so
-	// this fails if the ClusterRole ever stops covering what the Role grants.
-	t.Run("a SkillCollection gets its enumerator identity", func(t *testing.T) {
-		g := NewWithT(t)
-		createCollection(t, admin, ownNS)
-		g.Eventually(readyReason).WithArguments(t, admin, ownNS, &konveyoriov1alpha1.SkillCollection{}).
-			WithTimeout(20 * time.Second).Should(Equal("Enumerating"))
-		for _, obj := range []client.Object{&corev1.ServiceAccount{}, &rbacv1.Role{}, &rbacv1.RoleBinding{}} {
-			g.Expect(admin.Get(t.Context(),
-				client.ObjectKey{Namespace: ownNS, Name: defaultEnumerationServiceAccount}, obj)).To(Succeed())
-		}
-	})
-
-	t.Run("elsewhere a Gateway says it cannot be served", func(t *testing.T) {
-		g := NewWithT(t)
-		createGateway(t, admin, otherNS)
-		g.Eventually(readyReason).WithArguments(t, admin, otherNS, &konveyoriov1alpha1.Gateway{}).
-			WithTimeout(20 * time.Second).Should(Equal(reasonNamespaceNotPermitted))
-	})
-
-	t.Run("elsewhere a SkillCollection says it cannot be served", func(t *testing.T) {
-		g := NewWithT(t)
-		createCollection(t, admin, otherNS)
-		g.Eventually(readyReason).WithArguments(t, admin, otherNS, &konveyoriov1alpha1.SkillCollection{}).
-			WithTimeout(20 * time.Second).Should(Equal(reasonEnumerationFailed))
-	})
-
-	// Pods are swept after Secrets, so one that goes away shows the sweep got
-	// past a kind it may not list here.
-	t.Run("elsewhere the orphan sweep still finishes", func(t *testing.T) {
-		g := NewWithT(t)
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "orphan", Namespace: otherNS, Labels: map[string]string{
-				labelManagedBy: managedByLabel,
-				labelAgentRun:  "orphan",
-			}},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainerName, Image: testAgentImage}}},
-		}
-		g.Expect(admin.Create(t.Context(), pod)).To(Succeed())
-		g.Eventually(func() bool {
-			return apierrors.IsNotFound(admin.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{}))
-		}).WithTimeout(20 * time.Second).Should(BeTrue())
 	})
 }
 
@@ -234,14 +184,13 @@ func ownNamespaceScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-// newManagerAs builds the manager cmd/main.go does, for every controller that
-// touches a kind OwnNamespace limits.
-func newManagerAs(t *testing.T, cfg *rest.Config, own OwnNamespace) ctrl.Manager {
+// newManagerAs builds the manager cmd/main.go does, with every controller.
+func newManagerAs(t *testing.T, cfg *rest.Config, namespace string) ctrl.Manager {
 	t.Helper()
 	g := NewWithT(t)
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  ownNamespaceScheme(t),
-		Cache:   cache.Options{ByObject: CacheOptions(own)},
+		Cache:   CacheOptions(namespace),
 		Metrics: metricsserver.Options{BindAddress: "0"},
 		Controller: config.Controller{
 			// The suite registers the same controllers in this process.
@@ -253,10 +202,13 @@ func newManagerAs(t *testing.T, cfg *rest.Config, own OwnNamespace) ctrl.Manager
 
 	c, s := mgr.GetClient(), mgr.GetScheme()
 	for _, r := range []interface{ SetupWithManager(ctrl.Manager) error }{
-		&SkillCollectionReconciler{Client: c, Scheme: s, EnumerationImage: testAgentImage, OwnNamespace: own},
-		&GatewayReconciler{Client: c, Scheme: s, OwnNamespace: own},
+		&SkillCardReconciler{Client: c, Scheme: s},
+		&SkillCollectionReconciler{Client: c, Scheme: s, EnumerationImage: testAgentImage},
+		&GatewayReconciler{Client: c, Scheme: s},
 		&AgentReconciler{Client: c, Scheme: s},
-		&AgentRunReconciler{Client: c, Scheme: s, SkillLoaderImage: testAgentImage, OwnNamespace: own},
+		&AgentRunReconciler{Client: c, Scheme: s, SkillLoaderImage: testAgentImage},
+		&AgentWorkflowReconciler{Client: c, Scheme: s},
+		&AgentWorkflowRunReconciler{Client: c, Scheme: s, Recorder: mgr.GetEventRecorder("agentworkflowrun-controller")},
 	} {
 		g.Expect(r.SetupWithManager(mgr)).To(Succeed())
 	}
@@ -277,7 +229,7 @@ func grantManagerRoles(t *testing.T, admin client.Client, user string) {
 		role,
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: managerRoleName},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: managerRoleName},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: managerRoleName},
 			Subjects:   subjects,
 		},
 		&rbacv1.RoleBinding{
@@ -310,7 +262,7 @@ func readManagerRoles(t *testing.T) (*rbacv1.ClusterRole, *rbacv1.Role) {
 			t.Fatal(err)
 		}
 		switch doc.Kind {
-		case "ClusterRole":
+		case kindClusterRole:
 			clusterRole = &rbacv1.ClusterRole{ObjectMeta: doc.ObjectMeta, Rules: doc.Rules}
 		case kindRole:
 			role = &doc
@@ -322,61 +274,163 @@ func readManagerRoles(t *testing.T) (*rbacv1.ClusterRole, *rbacv1.Role) {
 	return clusterRole, role
 }
 
-// A marker that loses its namespace= would put the rule back in the ClusterRole
-// and, through hack/sync-operator.sh, back in the operator.
-func TestClusterRoleLeavesOutNamespacedKinds(t *testing.T) {
-	clusterRole, role := readManagerRoles(t)
-	for _, resource := range []string{"secrets", "serviceaccounts", "roles", "rolebindings"} {
-		grants := func(rule rbacv1.PolicyRule) bool {
-			return slices.Contains(rule.Resources, resource) || slices.Contains(rule.Resources, "*")
-		}
-		if slices.ContainsFunc(clusterRole.Rules, grants) {
-			t.Errorf("%s must be granted by the namespaced Role, not cluster-wide", resource)
-		}
-		if !slices.ContainsFunc(role.Rules, grants) {
-			t.Errorf("%s is missing from the namespaced Role", resource)
-		}
-	}
+// widenManagerRole grants user the Role's rules in every namespace, the way
+// config/all-namespaces does. It needs grantManagerRoles to have run.
+func widenManagerRole(t *testing.T, admin client.Client, user string) {
+	t.Helper()
+	g := NewWithT(t)
+	_, role := readManagerRoles(t)
+	const name = "manager-all-namespaces-role"
+	g.Expect(admin.Create(t.Context(), &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: role.Rules,
+	})).To(Succeed())
+	g.Expect(admin.Create(t.Context(), &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kindClusterRole, Name: name},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
+	})).To(Succeed())
 }
 
-// createGateway creates a Gateway named ownNSFixture with its credential. Bedrock is
-// not probed, so it is Ready without a verification Job having to run.
-func createGateway(t *testing.T, admin client.Client, ns string) {
+// A marker that loses its namespace= would put the rule back in the ClusterRole
+// and, through hack/sync-operator.sh, back in the operator. Add to this list only
+// a kind that is itself cluster-scoped.
+func TestClusterRoleHoldsOnlyClusterScopedKinds(t *testing.T) {
+	g := NewWithT(t)
+	clusterRole, role := readManagerRoles(t)
+	var resources []string
+	for _, rule := range clusterRole.Rules {
+		resources = append(resources, rule.Resources...)
+	}
+	g.Expect(resources).To(ConsistOf("tokenreviews", "subjectaccessreviews"))
+	g.Expect(role.Rules).NotTo(BeEmpty())
+}
+
+// createFixtures creates one of everything the controllers act on in ns, all
+// named ownNSFixture but the orphan. Bedrock is not probed, so the Gateway is
+// Ready without a verification Job having to run.
+func createFixtures(t *testing.T, admin client.Client, ns string) {
 	t.Helper()
 	secret, gateway := newBedrockGatewayFixture(ownNSFixture, ownNSFixture)
-	for _, obj := range []client.Object{secret, gateway} {
+	for _, obj := range []client.Object{
+		secret,
+		gateway,
+		&konveyoriov1alpha1.SkillCard{Spec: konveyoriov1alpha1.SkillCardSpec{Image: testSkillImage}},
+		&konveyoriov1alpha1.SkillCollection{Spec: konveyoriov1alpha1.SkillCollectionSpec{Image: testSkillImage}},
+		&konveyoriov1alpha1.Agent{Spec: konveyoriov1alpha1.AgentSpec{Image: testAgentImage}},
+		&konveyoriov1alpha1.AgentRun{
+			Spec: konveyoriov1alpha1.AgentRunSpec{AgentRef: ownNSFixture, Gateway: ownNSFixture},
+		},
+		&konveyoriov1alpha1.AgentWorkflow{Spec: konveyoriov1alpha1.AgentWorkflowSpec{
+			Stages: []konveyoriov1alpha1.AgentWorkflowStage{{
+				Name: ownNSFixture, AgentRef: ownNSFixture, Instructions: "Do it.",
+			}},
+		}},
+		&konveyoriov1alpha1.AgentWorkflowRun{
+			Spec: konveyoriov1alpha1.AgentWorkflowRunSpec{WorkflowRef: ownNSFixture, Gateway: ownNSFixture},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: orphan, Labels: map[string]string{
+				labelManagedBy: managedByLabel,
+				labelAgentRun:  orphan,
+			}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: agentContainerName, Image: testAgentImage}}},
+		},
+	} {
 		obj.SetNamespace(ns)
+		if obj.GetName() == "" {
+			obj.SetName(ownNSFixture)
+		}
 		if err := admin.Create(t.Context(), obj); err != nil {
-			t.Fatal(err)
+			t.Fatalf("creating %T: %v", obj, err)
 		}
 	}
 }
 
-func createCollection(t *testing.T, admin client.Client, ns string) {
+// expectServed waits for every controller to have acted on the fixtures in ns.
+func expectServed(t *testing.T, admin client.Client, ns string) {
 	t.Helper()
-	if err := admin.Create(t.Context(), &konveyoriov1alpha1.SkillCollection{
-		ObjectMeta: metav1.ObjectMeta{Name: ownNSFixture, Namespace: ns},
-		Spec:       konveyoriov1alpha1.SkillCollectionSpec{Image: testSkillImage},
-	}); err != nil {
-		t.Fatal(err)
+	get := func(g Gomega, name string, obj client.Object) {
+		g.Expect(admin.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, obj)).To(Succeed(), "%T", obj)
 	}
+	NewWithT(t).Eventually(func(g Gomega) {
+		g.Expect(fixtureReasons(g, t, admin, ns)).To(And(
+			HaveLen(5),
+			HaveKeyWithValue("Gateway", reasonVerificationSkipped),
+			HaveKeyWithValue("SkillCollection", "Enumerating"),
+		))
+
+		// The credential Secret and the Sandbox.
+		var run konveyoriov1alpha1.AgentRun
+		get(g, ownNSFixture, &run)
+		g.Expect(run.Status.SandboxName).NotTo(BeEmpty(), "conditions: %v", run.Status.Conditions)
+		g.Expect(run.Status.SecretKeyRef).NotTo(BeNil())
+		var secret corev1.Secret
+		get(g, run.Status.SecretKeyRef.Name, &secret)
+		g.Expect(secret.Data).To(HaveKey("secret-key"))
+
+		// The stage's own AgentRun.
+		var workflowRun konveyoriov1alpha1.AgentWorkflowRun
+		get(g, ownNSFixture, &workflowRun)
+		g.Expect(workflowRun.Status.Stages).To(HaveLen(1), "conditions: %v", workflowRun.Status.Conditions)
+		get(g, workflowRun.Status.Stages[0].AgentRunName, &konveyoriov1alpha1.AgentRun{})
+
+		// The enumerator's identity. Creating a Role is also subject to the API
+		// server's escalation check, so this fails if the manager ever stops
+		// holding what that Role grants.
+		for _, obj := range []client.Object{&corev1.ServiceAccount{}, &rbacv1.Role{}, &rbacv1.RoleBinding{}} {
+			get(g, defaultEnumerationServiceAccount, obj)
+		}
+
+		g.Expect(apierrors.IsNotFound(admin.Get(t.Context(),
+			client.ObjectKey{Namespace: ns, Name: orphan}, &corev1.Pod{}))).To(BeTrue(), "the orphan should be swept")
+	}).WithTimeout(30 * time.Second).Should(Succeed())
 }
 
-// readyReason returns the Ready reason of the object named ownNSFixture in ns.
-func readyReason(t *testing.T, admin client.Client, ns string, obj client.Object) string {
+// expectIgnored checks that nothing in ns was given a status, created or swept.
+func expectIgnored(t *testing.T, admin client.Client, ns string) {
 	t.Helper()
-	if err := admin.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: ownNSFixture}, obj); err != nil {
-		t.Fatal(err)
+	g := NewWithT(t)
+	g.Expect(fixtureReasons(g, t, admin, ns)).To(BeEmpty())
+
+	var runs konveyoriov1alpha1.AgentRunList
+	g.Expect(admin.List(t.Context(), &runs, client.InNamespace(ns))).To(Succeed())
+	g.Expect(runs.Items).To(HaveLen(1), "the workflow run should not have started a stage")
+	g.Expect(runs.Items[0].Status).To(BeZero())
+	var workflowRun konveyoriov1alpha1.AgentWorkflowRun
+	g.Expect(admin.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: ownNSFixture}, &workflowRun)).To(Succeed())
+	g.Expect(workflowRun.Status).To(BeZero())
+
+	var secrets corev1.SecretList
+	g.Expect(admin.List(t.Context(), &secrets, client.InNamespace(ns))).To(Succeed())
+	g.Expect(secrets.Items).To(HaveLen(1), "only the Gateway's credential")
+	var roles rbacv1.RoleList
+	g.Expect(admin.List(t.Context(), &roles, client.InNamespace(ns))).To(Succeed())
+	g.Expect(roles.Items).To(BeEmpty())
+	g.Expect(admin.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: orphan}, &corev1.Pod{})).To(Succeed())
+}
+
+// fixtureReasons returns the Ready reason of each fixture in ns that has one.
+// The run kinds report a phase rather than Ready, so they are not among them.
+func fixtureReasons(g Gomega, t *testing.T, admin client.Client, ns string) map[string]string {
+	var gateway konveyoriov1alpha1.Gateway
+	var card konveyoriov1alpha1.SkillCard
+	var collection konveyoriov1alpha1.SkillCollection
+	var agent konveyoriov1alpha1.Agent
+	var workflow konveyoriov1alpha1.AgentWorkflow
+	for _, obj := range []client.Object{&gateway, &card, &collection, &agent, &workflow} {
+		g.Expect(admin.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: ownNSFixture}, obj)).To(Succeed(), "%T", obj)
 	}
-	var conditions []metav1.Condition
-	switch o := obj.(type) {
-	case *konveyoriov1alpha1.Gateway:
-		conditions = o.Status.Conditions
-	case *konveyoriov1alpha1.SkillCollection:
-		conditions = o.Status.Conditions
+	reasons := map[string]string{}
+	for kind, conditions := range map[string][]metav1.Condition{
+		"Gateway":         gateway.Status.Conditions,
+		"SkillCard":       card.Status.Conditions,
+		"SkillCollection": collection.Status.Conditions,
+		"Agent":           agent.Status.Conditions,
+		"AgentWorkflow":   workflow.Status.Conditions,
+	} {
+		if ready := meta.FindStatusCondition(conditions, ConditionTypeReady); ready != nil {
+			reasons[kind] = ready.Reason
+		}
 	}
-	if ready := meta.FindStatusCondition(conditions, ConditionTypeReady); ready != nil {
-		return ready.Reason
-	}
-	return ""
+	return reasons
 }

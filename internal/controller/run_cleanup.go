@@ -198,14 +198,9 @@ func (r *AgentRunReconciler) cleanupOrphanedRunResources(
 		}
 	}
 
-	// Where the controller may not use Secrets it created none to sweep, and
-	// listing them would fail on every retry and keep the Pods below from being
-	// reached.
 	var secrets corev1.SecretList
-	if !r.OwnNamespace.excludes(key.Namespace) {
-		if err := r.List(ctx, &secrets, client.InNamespace(key.Namespace), selector); err != nil {
-			return fmt.Errorf("listing Secrets for missing AgentRun %s: %w", key, err)
-		}
+	if err := r.List(ctx, &secrets, client.InNamespace(key.Namespace), selector); err != nil {
+		return fmt.Errorf("listing Secrets for missing AgentRun %s: %w", key, err)
 	}
 	for i := range secrets.Items {
 		if err := deleteOrphanedObject(ctx, r.Client, &secrets.Items[i], "Secret",

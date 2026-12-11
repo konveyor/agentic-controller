@@ -128,8 +128,9 @@ class OperatorSyncTest(unittest.TestCase):
 class OperatorRenderTest(unittest.TestCase):
     """Run hack/sync-operator.sh into an empty operator checkout."""
 
-    # Granted in the operand's namespace only.
-    NAMESPACED = {"secrets", "serviceaccounts", "roles", "rolebindings"}
+    # Cluster-scoped kinds, which no Role can grant. Everything else belongs in
+    # the operand's namespace.
+    CLUSTER_SCOPED = {"tokenreviews", "subjectaccessreviews"}
 
     @classmethod
     def setUpClass(cls):
@@ -165,14 +166,14 @@ class OperatorRenderTest(unittest.TestCase):
         self.assertEqual(self.rbac("agentic_cluster_role.yaml")["rules"], source["ClusterRole"])
         self.assertEqual(self.rbac("agentic_role.yaml")["rules"], source["Role"])
 
-    def test_cluster_roles_leave_out_the_namespaced_kinds(self):
+    def test_cluster_roles_hold_only_cluster_scoped_kinds(self):
         for path in (self.operator / "helm/templates/rbac").glob("*.yaml"):
             obj = yaml.safe_load(path.read_text())
             if obj["kind"] != "ClusterRole":
                 continue
             with self.subTest(path.name):
                 granted = {r for rule in obj["rules"] for r in rule.get("resources", [])}
-                self.assertFalse(granted & (self.NAMESPACED | {"*"}))
+                self.assertLessEqual(granted, self.CLUSTER_SCOPED)
 
     def test_binding_connects_the_role_to_the_operand_account(self):
         binding = self.rbac("agentic_role_binding.yaml")
@@ -181,7 +182,7 @@ class OperatorRenderTest(unittest.TestCase):
         self.assertEqual(binding["subjects"], [{"kind": "ServiceAccount", "name": "agentic-controller"}])
 
     def test_deployment_limits_the_controller_to_its_namespace(self):
-        # Without it the Role above is not enough and the controller exits.
+        # Without it the Role above is not enough and nothing is reconciled.
         template = (self.operator / "roles/tackle/templates/agentic/deployment.yaml.j2").read_text()
         self.assertRegex(template, r"- name: POD_NAMESPACE\n\s+valueFrom:\n\s+fieldRef:\n"
                                    r"\s+fieldPath: metadata\.namespace\n")

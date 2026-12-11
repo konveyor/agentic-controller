@@ -5,8 +5,9 @@ resources:
 # runtime. Be sure to update RoleBinding and ClusterRoleBinding
 # subjects if changing service account names.
 - service_account.yaml
-# role.yaml holds a ClusterRole and a Role. Secrets, ServiceAccounts, Roles and
-# RoleBindings are in the Role; config/all-namespaces widens them.
+# role.yaml holds a ClusterRole and a Role. The ClusterRole has only the metrics
+# endpoint's two review kinds, which are cluster-scoped. Everything else is in
+# the Role; config/all-namespaces widens it.
 - role.yaml
 - role_binding.yaml
 - namespaced_role_binding.yaml

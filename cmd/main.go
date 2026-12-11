@@ -32,7 +32,6 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -60,7 +59,8 @@ func init() {
 }
 
 // Include metrics authentication in the manager role because sync-operator.sh
-// exports role.yaml, not Kustomize's separate metrics_auth_role.yaml.
+// exports role.yaml, not Kustomize's separate metrics_auth_role.yaml. These two
+// kinds are cluster-scoped, so they are all that stays in the ClusterRole.
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 
@@ -194,20 +194,20 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	// Set from the downward API where the controller is granted Secrets and RBAC
-	// in its own namespace only. Unset, as when running from a host or through
-	// config/default, they are used in every namespace.
-	ownNamespace := controller.OwnNamespace(os.Getenv("POD_NAMESPACE"))
-	if ownNamespace == "" {
-		setupLog.Info("POD_NAMESPACE is unset: using Secrets, ServiceAccounts, Roles and RoleBindings in every namespace")
+	// Set from the downward API where the controller serves its own namespace
+	// only. Unset, as when running from a host or through config/default, it
+	// serves every namespace. Nothing else reports this: an object in a
+	// namespace that is not served simply never gets a status.
+	namespace := os.Getenv("POD_NAMESPACE")
+	if namespace == "" {
+		setupLog.Info("Serving every namespace: POD_NAMESPACE is unset")
 	} else {
-		setupLog.Info("Using Secrets, ServiceAccounts, Roles and RoleBindings in one namespace only",
-			"namespace", ownNamespace)
+		setupLog.Info("Serving one namespace; resources in any other are ignored", "namespace", namespace)
 	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  cache.Options{ByObject: controller.CacheOptions(ownNamespace)},
+		Cache:                  controller.CacheOptions(namespace),
 		Metrics:                metricsServerOptions,
 		PprofBindAddress:       pprofAddr,
 		WebhookServer:          webhookServer,
@@ -263,7 +263,6 @@ func main() {
 		// Both run the controller's own image. ENUMERATION_IMAGE stays as an
 		// override for anyone who needs the Job to differ.
 		EnumerationImage: cmp.Or(os.Getenv("ENUMERATION_IMAGE"), skillLoaderImage),
-		OwnNamespace:     ownNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "SkillCollection")
 		os.Exit(1)
@@ -278,7 +277,6 @@ func main() {
 		// reach a mirror, a private registry, or a locally built arm64
 		// agent image.
 		VerificationImage: os.Getenv("VERIFICATION_IMAGE"),
-		OwnNamespace:      ownNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "Gateway")
 		os.Exit(1)
@@ -294,7 +292,6 @@ func main() {
 		Client:           mgr.GetClient(),
 		Scheme:           mgr.GetScheme(),
 		SkillLoaderImage: skillLoaderImage,
-		OwnNamespace:     ownNamespace,
 	}
 	if agentRunTTL > 0 {
 		agentRunReconciler.DefaultTTLAfterFinished = &agentRunTTL

@@ -1,0 +1,10 @@
+kind: enhancement
+description: >
+  Let the controller serve one namespace and hold no access to any other. With
+  POD_NAMESPACE set, as the operator's Deployment sets it, the controller
+  watches and reconciles that namespace only, and every rule it needs there is
+  in a namespaced Role. The ClusterRole keeps only TokenReviews and
+  SubjectAccessReviews, which protect the metrics endpoint and cannot be granted
+  in a namespace. On an operator install, resources created outside the operand
+  namespace are ignored and get no status. Installs through config/default still
+  serve every namespace.

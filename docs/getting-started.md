@@ -215,12 +215,14 @@ kubectl get pods -n agentic-controller-system
 > **Which namespaces the controller serves.** `make deploy` keeps the
 > controller in a namespace of its own and lets it serve every other one,
 > which takes cluster-wide access to Secrets, ServiceAccounts, Roles and
-> RoleBindings. Anyone who can run a pod in `agentic-controller-system` can
-> use that access, so keep that namespace to administrators. The operator
-> installs the controller next to the resources it serves and grants those
-> kinds there only; `POD_NAMESPACE` on the Deployment tells the controller to
-> stay inside. For the same in an overlay of your own, leave out
-> `config/all-namespaces`.
+> RoleBindings, among others. Anyone who can run a pod in
+> `agentic-controller-system` can use that access, so keep that namespace to
+> administrators. The operator installs the controller next to the resources
+> it serves and grants it that namespace only; `POD_NAMESPACE` on the
+> Deployment tells it to watch nothing else. Resources in any other namespace
+> are ignored and never get a status. For the same in an overlay of your own,
+> leave out `config/all-namespaces`. The controller logs which it is doing at
+> startup.
 
 Deploy the default domain resources — the SkillCards and SkillCollection
 that make up the skill catalog, plus the Agents and the
@@ -737,8 +739,10 @@ means one or both of:
   namespace (often whatever the kubectl context defaulted to). Hub cannot
   see them from `konveyor-tackle`. Recreate them in the Hub namespace with
   the `-n "$KONVEYOR_NS"` commands above. A controller from `make deploy`
-  reconciles them wherever they are; the operator's serves only the Hub
-  namespace, and a Gateway elsewhere reports `NamespaceNotPermitted`.
+  reconciles them wherever they are. The operator's serves only the Hub
+  namespace: anything created elsewhere is accepted by the cluster but stays
+  without a status. If `READY` or `PHASE` stays empty, check the namespace
+  first.
 
 Confirm with `kubectl auth can-i list agents.konveyor.io
 --as=system:serviceaccount:konveyor-tackle:tackle-hub -n konveyor-tackle`

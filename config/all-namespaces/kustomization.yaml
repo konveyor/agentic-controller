@@ -1,10 +1,9 @@
 # Lets the controller serve namespaces other than its own.
 #
-# config/rbac and config/manager grant and use Secrets, ServiceAccounts, Roles
-# and RoleBindings in the controller's own namespace only, which is how the
-# operator installs it: next to the resources it serves. A standalone install
-# puts the controller in a namespace of its own and the Gateways, AgentRuns and
-# SkillCollections somewhere else, so it needs those kinds everywhere.
+# config/rbac and config/manager limit the controller to its own namespace, which
+# is how the operator installs it: next to the resources it serves. A standalone
+# install puts the controller in a namespace of its own and the Gateways,
+# AgentRuns and SkillCollections somewhere else, so it has to serve them all.
 #
 # That makes the controller's ServiceAccount equivalent to cluster-admin, which
 # is tolerable only while nobody else can run pods in its namespace. Do not use
@@ -19,7 +18,7 @@ resources:
 - cluster_role_binding.yaml
 
 patches:
-# Unset, the controller uses these kinds in every namespace.
+# Unset, the controller serves every namespace.
 - target:
     kind: Deployment
     name: controller-manager

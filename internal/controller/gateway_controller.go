@@ -104,10 +104,6 @@ const (
 	// usable; ConnectionVerified stays false so status does not claim a check
 	// that never ran.
 	reasonVerificationSkipped = "VerificationSkipped"
-
-	// reasonNamespaceNotPermitted marks a Gateway in a namespace whose Secrets
-	// the controller may not read (see OwnNamespace).
-	reasonNamespaceNotPermitted = "NamespaceNotPermitted"
 )
 
 // GatewayReconciler reconciles a Gateway object.
@@ -128,18 +124,14 @@ type GatewayReconciler struct {
 	// VerificationImage overrides the container image used for
 	// connectivity verification Jobs. Defaults to DefaultVerificationImage.
 	VerificationImage string
-
-	// OwnNamespace, when set, is the only namespace credential Secrets can be
-	// read from.
-	OwnNamespace OwnNamespace
 }
 
-// +kubebuilder:rbac:groups=konveyor.io,resources=gateways,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=konveyor.io,resources=gateways/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=konveyor.io,resources=gateways/finalizers,verbs=update
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=gateways,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=gateways/status,namespace=system,verbs=get;update;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=gateways/finalizers,namespace=system,verbs=update
+// +kubebuilder:rbac:groups=batch,resources=jobs,namespace=system,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=secrets,namespace=system,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,namespace=system,verbs=get;list;watch
 
 // Reconcile handles Gateway reconciliation.
 //
@@ -160,21 +152,6 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	original := gateway.DeepCopy()
 	gateway.Status.ObservedGeneration = gateway.Generation
-
-	// Nothing about the Gateway can be checked without its credential, and no
-	// retry changes which namespaces the controller was granted.
-	if r.OwnNamespace.excludes(gateway.Namespace) {
-		gateway.Status.ConnectionVerified = false
-		meta.SetStatusCondition(&gateway.Status.Conditions, metav1.Condition{
-			Type:               ConditionTypeReady,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: gateway.Generation,
-			Reason:             reasonNamespaceNotPermitted,
-			Message: fmt.Sprintf("The controller may read Secrets only in namespace %q; "+
-				"create this Gateway and its credential Secret there", r.OwnNamespace),
-		})
-		return r.patchStatus(ctx, &gateway, original)
-	}
 
 	// Step 1: Check the credential Secret exists.
 	secretKey := types.NamespacedName{

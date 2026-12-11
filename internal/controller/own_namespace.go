@@ -17,50 +17,27 @@ limitations under the License.
 package controller
 
 import (
-	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// OwnNamespace is the one namespace in which the controller may use Secrets,
-// ServiceAccounts, Roles and RoleBindings. Empty means every namespace.
+// CacheOptions is the manager's cache configuration. namespace is the one
+// namespace the controller serves; empty means every namespace.
 //
-// Granted cluster-wide, those four turn "can run a pod next to the controller"
-// into cluster-admin: anyone who can edit the controller's namespace can mint
-// its ServiceAccount token. Where the controller shares a namespace with the
-// workloads it serves, as it does under the operator, they are therefore granted
-// by a namespaced Role, and everything that touches them has to stay inside that
-// namespace too.
+// The cache is the only place this has to be decided. Every reconcile starts
+// from a watch, and a reconciler works only in the namespace of the object it
+// was given, so what the cache leaves out is never acted on.
 //
-// The controller's other kinds are not limited. A Gateway or SkillCollection
-// elsewhere is still seen, and says why it cannot proceed.
-type OwnNamespace string
-
-// excludes reports whether ns is outside what the controller may use.
-func (o OwnNamespace) excludes(ns string) bool {
-	return o != "" && string(o) != ns
-}
-
-// CacheOptions is the manager's per-kind cache configuration.
-//
-// Limiting the cache is what makes a namespaced Role enough. An informer for
-// every namespace lists cluster-wide, which such a Role forbids, and a
-// controller watching that kind then never syncs and takes the manager down.
-func CacheOptions(own OwnNamespace) map[client.Object]cache.ByObject {
-	byObject := SandboxPodCacheOptions()
-	if own == "" {
-		return byObject
+// It also has to agree with the RBAC. The manager's rules are in a namespaced
+// Role (config/rbac/role.yaml), and an informer for every namespace lists
+// cluster-wide, which a Role cannot permit. The manager then waits for its cache
+// forever: it logs "Failed to watch ... forbidden" and reconciles nothing, while
+// its health probes still pass. Serving every namespace therefore takes
+// config/all-namespaces as well as an empty namespace here.
+func CacheOptions(namespace string) cache.Options {
+	// Entries here that name no namespaces of their own take the default ones.
+	opts := cache.Options{ByObject: SandboxPodCacheOptions()}
+	if namespace != "" {
+		opts.DefaultNamespaces = map[string]cache.Config{namespace: {}}
 	}
-	for _, obj := range []client.Object{
-		&corev1.Secret{},
-		&corev1.ServiceAccount{},
-		&rbacv1.Role{},
-		&rbacv1.RoleBinding{},
-	} {
-		byObject[obj] = cache.ByObject{
-			Namespaces: map[string]cache.Config{string(own): {}},
-		}
-	}
-	return byObject
+	return opts
 }

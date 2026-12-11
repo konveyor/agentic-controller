@@ -87,9 +87,8 @@ spec:
           # arm64 agent image.
           - name: VERIFICATION_IMAGE
             value: ""
-          # Limits the controller's use of Secrets, ServiceAccounts, Roles and
-          # RoleBindings to this namespace, matching the namespaced Role in
-          # config/rbac. config/all-namespaces unsets it.
+          # The one namespace the controller serves, matching the namespaced
+          # Role in config/rbac. config/all-namespaces unsets it.
           - name: POD_NAMESPACE
             valueFrom:
               fieldRef:

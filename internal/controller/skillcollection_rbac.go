@@ -19,8 +19,8 @@ import (
 //
 // So the controller provisions the identity where it is needed. Kubernetes
 // forbids granting permissions the granter does not hold, and this controller
-// holds SkillCards cluster-wide, so what it can create here is bounded to what
-// the enumerator already had: SkillCards, in one namespace.
+// holds SkillCards, so what it can create here is bounded to what the
+// enumerator already had: SkillCards, in one namespace.
 //
 // These are deliberately not owned by the collection. Several collections in a
 // namespace share one identity, and garbage collecting it with whichever was
@@ -40,14 +40,6 @@ const (
 // legitimate way to run it. That is reported as a message naming the objects to
 // create rather than as a failure to retry, because retrying will not fix it.
 func (r *SkillCollectionReconciler) ensureEnumeratorRBAC(ctx context.Context, ns string) error {
-	// Creating the identity by hand is no way out here, unlike a refusal from
-	// the cluster below: the controller cannot read it back to know it is there.
-	if r.OwnNamespace.excludes(ns) {
-		return terminal("the controller may use ServiceAccounts, Roles and RoleBindings only in namespace %q, "+
-			"so it cannot give the enumeration Job an identity in %q; create this SkillCollection in %q",
-			r.OwnNamespace, ns, r.OwnNamespace)
-	}
-
 	labels := map[string]string{
 		labelManagedBy: managedByLabel,
 		labelComponent: enumeratorRoleName,

@@ -67,10 +67,10 @@ spec:
             # reach a mirror or a private registry.
             - name: VERIFICATION_IMAGE
               value: "{{ agentic_verification_image | default('') }}"
-            # Limits the controller's use of Secrets, ServiceAccounts, Roles and
-            # RoleBindings to this namespace, matching the namespaced
-            # agentic-controller-role. Without it the controller watches Secrets
-            # cluster-wide, which that Role forbids, and exits.
+            # The one namespace the controller serves, matching the namespaced
+            # agentic-controller-role. Without it the controller watches every
+            # namespace, which that Role forbids, and never gets going: its log
+            # fills with "Failed to watch" while the probes below still pass.
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
