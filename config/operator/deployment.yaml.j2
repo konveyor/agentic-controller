@@ -69,8 +69,8 @@ spec:
               value: "{{ agentic_verification_image | default('') }}"
             # The one namespace the controller serves, matching the namespaced
             # agentic-controller-role. Without it the controller watches every
-            # namespace, which that Role forbids, and never gets going: its log
-            # fills with "Failed to watch" while the probes below still pass.
+            # namespace, which that Role forbids, and never becomes ready: its
+            # log fills with "Failed to watch".
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:

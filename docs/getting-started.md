@@ -208,9 +208,9 @@ kubectl get pods -n agentic-controller-system
 > carrying `/skill-loader`, normally the controller's own — kustomize keeps
 > it equal to the manager image). A bare `kubectl rollout restart` onto a
 > newer image crash-loops on the missing env var, and a stale role
-> shows up as `Failed to watch ... forbidden` in the controller log. If you
-> manage the Deployment outside kustomize, set `SKILL_LOADER_IMAGE` to the
-> manager image yourself.
+> shows up as `Failed to watch ... forbidden` in the controller log and a
+> pod that does not become ready. If you manage the Deployment outside
+> kustomize, set `SKILL_LOADER_IMAGE` to the manager image yourself.
 
 > **Which namespaces the controller serves.** `make deploy` keeps the
 > controller in a namespace of its own and lets it serve every other one,

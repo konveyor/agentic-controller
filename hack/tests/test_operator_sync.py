@@ -182,7 +182,7 @@ class OperatorRenderTest(unittest.TestCase):
         self.assertEqual(binding["subjects"], [{"kind": "ServiceAccount", "name": "agentic-controller"}])
 
     def test_deployment_limits_the_controller_to_its_namespace(self):
-        # Without it the Role above is not enough and nothing is reconciled.
+        # Without it the Role above is not enough and the pod never gets ready.
         template = (self.operator / "roles/tackle/templates/agentic/deployment.yaml.j2").read_text()
         self.assertRegex(template, r"- name: POD_NAMESPACE\n\s+valueFrom:\n\s+fieldRef:\n"
                                    r"\s+fieldPath: metadata\.namespace\n")

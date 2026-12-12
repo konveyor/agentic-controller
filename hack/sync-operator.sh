@@ -131,7 +131,7 @@ render_role \
 #
 # The controller serves the install namespace and no other. POD_NAMESPACE, set in
 # the synced Deployment template, keeps its watches there to match: the two have
-# to change together, or the controller reconciles nothing."
+# to change together, or the controller never becomes ready."
 
 # Binds the Role above. Written here rather than left to the operator so the two
 # arrive together: without it the controller has no access to anything it serves.

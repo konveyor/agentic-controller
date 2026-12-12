@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -118,24 +120,25 @@ func TestControllersUnderManagerRoles(t *testing.T) {
 	widenManagerRole(t, admin, widenedUser)
 	limited, widened := userConfig(limitedUser), userConfig(widenedUser)
 
-	// Why the two have to agree. Only the cache is started: a manager in this
-	// state waits for it forever, and cancelling its context does not stop it.
-	t.Run("a Role is not enough for every namespace", func(t *testing.T) {
+	// Why the two have to agree, and what reports it when they do not. Only the
+	// cache is started: a manager in this state waits for it forever, and
+	// cancelling its context does not stop it.
+	t.Run("a Role is not enough for every namespace, and readiness says so", func(t *testing.T) {
 		g := NewWithT(t)
-		syncs := func(namespace string) bool {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
+		readiness := func(namespace string) func() error {
 			opts := CacheOptions(namespace)
 			opts.Scheme = s
 			c, err := cache.New(limited, opts)
 			g.Expect(err).NotTo(HaveOccurred())
-			_, err = c.GetInformer(ctx, &konveyoriov1alpha1.AgentRun{}, cache.BlockUntilSynced(false))
+			_, err = c.GetInformer(t.Context(), &konveyoriov1alpha1.AgentRun{}, cache.BlockUntilSynced(false))
 			g.Expect(err).NotTo(HaveOccurred())
-			go c.Start(ctx) //nolint:errcheck
-			return c.WaitForCacheSync(ctx)
+			check := func() error { return checkReady(t, c) }
+			g.Expect(check()).NotTo(Succeed(), "not started yet")
+			go c.Start(t.Context()) //nolint:errcheck
+			return check
 		}
-		g.Expect(syncs(ownNS)).To(BeTrue())
-		g.Expect(syncs("")).To(BeFalse())
+		g.Eventually(readiness(ownNS)).WithTimeout(10 * time.Second).Should(Succeed())
+		g.Consistently(readiness("")).WithTimeout(3 * time.Second).ShouldNot(Succeed())
 	})
 
 	// Created first, so they have had at least as long to be picked up as
@@ -143,10 +146,35 @@ func TestControllersUnderManagerRoles(t *testing.T) {
 	createFixtures(t, admin, otherNS)
 
 	t.Run("a Role is enough for its own namespace", func(t *testing.T) {
-		startManager(t, newManagerAs(t, limited, ownNS))
+		mgr := newManagerAs(t, limited, ownNS)
+		startManager(t, mgr)
 		createFixtures(t, admin, ownNS)
 		expectServed(t, admin, ownNS)
 		expectIgnored(t, admin, otherNS)
+		// By now every watch the controllers use is running.
+		NewWithT(t).Expect(checkReady(t, mgr.GetCache())).To(Succeed())
+	})
+
+	// A second replica, or the new pod of a rolling update, which Kubernetes
+	// only lets replace the old one once it is ready.
+	t.Run("a standby is ready without the lease", func(t *testing.T) {
+		g := NewWithT(t)
+		withLease := func(o *ctrl.Options) {
+			o.LeaderElection = true
+			o.LeaderElectionID = "standby-test"
+			o.LeaderElectionNamespace = ownNS
+			// The lease is granted by leader_election_role.yaml, not role.yaml.
+			o.LeaderElectionConfig = adminCfg
+		}
+		leader := newManagerAs(t, limited, ownNS, withLease)
+		startManager(t, leader)
+		g.Eventually(leader.Elected()).WithTimeout(20 * time.Second).Should(BeClosed())
+
+		standby := newManagerAs(t, limited, ownNS, withLease)
+		startManager(t, standby)
+		g.Eventually(func() error { return checkReady(t, standby.GetCache()) }).
+			WithTimeout(10 * time.Second).Should(Succeed())
+		g.Expect(standby.Elected()).NotTo(BeClosed())
 	})
 
 	// The other setting, as config/all-namespaces applies it. The objects are
@@ -155,6 +183,12 @@ func TestControllersUnderManagerRoles(t *testing.T) {
 		startManager(t, newManagerAs(t, widened, ""))
 		expectServed(t, admin, otherNS)
 	})
+}
+
+// checkReady runs the readiness check cmd/main.go registers.
+func checkReady(t *testing.T, c cache.Cache) error {
+	t.Helper()
+	return CachesSynced(c)(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
 }
 
 // startManager runs mgr until the test ends.
@@ -185,10 +219,10 @@ func ownNamespaceScheme(t *testing.T) *runtime.Scheme {
 }
 
 // newManagerAs builds the manager cmd/main.go does, with every controller.
-func newManagerAs(t *testing.T, cfg *rest.Config, namespace string) ctrl.Manager {
+func newManagerAs(t *testing.T, cfg *rest.Config, namespace string, with ...func(*ctrl.Options)) ctrl.Manager {
 	t.Helper()
 	g := NewWithT(t)
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	opts := ctrl.Options{
 		Scheme:  ownNamespaceScheme(t),
 		Cache:   CacheOptions(namespace),
 		Metrics: metricsserver.Options{BindAddress: "0"},
@@ -197,7 +231,11 @@ func newManagerAs(t *testing.T, cfg *rest.Config, namespace string) ctrl.Manager
 			SkipNameValidation: ptr.To(true),
 			CacheSyncTimeout:   5 * time.Second,
 		},
-	})
+	}
+	for _, apply := range with {
+		apply(&opts)
+	}
+	mgr, err := ctrl.NewManager(cfg, opts)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	c, s := mgr.GetClient(), mgr.GetScheme()
