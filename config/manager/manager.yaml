@@ -87,6 +87,12 @@ spec:
           # arm64 agent image.
           - name: VERIFICATION_IMAGE
             value: ""
+          # The one namespace the controller serves, matching the namespaced
+          # Role in config/rbac. config/all-namespaces unsets it.
+          - name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
         ports:
         - containerPort: 8081
           name: health

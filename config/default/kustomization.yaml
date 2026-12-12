@@ -37,6 +37,11 @@ resources:
 # be able to communicate with the Webhook Server.
 #- ../network-policy
 
+components:
+# This install keeps the controller in a namespace of its own, apart from the
+# Gateways and AgentRuns it serves. Remove this if yours does not.
+- ../all-namespaces
+
 # Uncomment the patches line if you enable Metrics
 patches:
 # [METRICS] The following patch will enable the metrics endpoint using HTTPS and the port :8443.

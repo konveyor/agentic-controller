@@ -1,0 +1,12 @@
+kind: enhancement
+description: >
+  Let the controller serve one namespace and hold no access to any other. With
+  POD_NAMESPACE set, the controller watches and reconciles that namespace only,
+  and every rule it needs there is in a namespaced Role. The ClusterRole keeps
+  only TokenReviews and SubjectAccessReviews, which protect the metrics endpoint
+  and are cluster-scoped. The operator sync carries the Role, its binding and the
+  variable, so an operator install ignores resources created outside the operand
+  namespace and gives them no status. The controller now reports ready only once
+  its caches have synced, so a Role and POD_NAMESPACE that do not match show as a
+  pod that never becomes ready. Installs through config/default still serve every
+  namespace.

@@ -32,7 +32,6 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -60,7 +59,8 @@ func init() {
 }
 
 // Include metrics authentication in the manager role because sync-operator.sh
-// exports role.yaml, not Kustomize's separate metrics_auth_role.yaml.
+// exports role.yaml, not Kustomize's separate metrics_auth_role.yaml. These two
+// kinds are cluster-scoped, so they are all that stays in the ClusterRole.
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 
@@ -194,9 +194,20 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
+	// Set from the downward API where the controller serves its own namespace
+	// only. Unset, as when running from a host or through config/default, it
+	// serves every namespace. Nothing else reports this: an object in a
+	// namespace that is not served simply never gets a status.
+	namespace := os.Getenv("POD_NAMESPACE")
+	if namespace == "" {
+		setupLog.Info("Serving every namespace: POD_NAMESPACE is unset")
+	} else {
+		setupLog.Info("Serving one namespace; resources in any other are ignored", "namespace", namespace)
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  cache.Options{ByObject: controller.SandboxPodCacheOptions()},
+		Cache:                  controller.CacheOptions(namespace),
 		Metrics:                metricsServerOptions,
 		PprofBindAddress:       pprofAddr,
 		WebhookServer:          webhookServer,
@@ -327,7 +338,7 @@ func main() {
 		setupLog.Error(err, "Failed to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("caches", controller.CachesSynced(mgr.GetCache())); err != nil {
 		setupLog.Error(err, "Failed to set up ready check")
 		os.Exit(1)
 	}

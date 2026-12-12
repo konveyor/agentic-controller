@@ -50,9 +50,9 @@ type SkillCardReconciler struct {
 	Resolver ImageResolver
 }
 
-// +kubebuilder:rbac:groups=konveyor.io,resources=skillcards,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=konveyor.io,resources=skillcards/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=konveyor.io,resources=skillcards/finalizers,verbs=update
+// +kubebuilder:rbac:groups=konveyor.io,resources=skillcards,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=skillcards/status,namespace=system,verbs=get;update;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=skillcards/finalizers,namespace=system,verbs=update
 
 // Reconcile handles SkillCard reconciliation.
 //
