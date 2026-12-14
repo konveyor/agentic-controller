@@ -53,16 +53,16 @@ type SkillCollectionReconciler struct {
 	EnumerationServiceAccount string
 }
 
-// +kubebuilder:rbac:groups=konveyor.io,resources=skillcollections,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=konveyor.io,resources=skillcollections/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=konveyor.io,resources=skillcollections/finalizers,verbs=update
-// +kubebuilder:rbac:groups=konveyor.io,resources=skillcards,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=skillcollections,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=skillcollections/status,namespace=system,verbs=get;update;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=skillcollections/finalizers,namespace=system,verbs=update
+// +kubebuilder:rbac:groups=konveyor.io,resources=skillcards,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,namespace=system,verbs=get;list;watch;create;delete
 // The enumeration Job runs in the collection's namespace and needs an identity
 // there. Kubernetes forbids granting what the granter lacks, so the Role this
 // creates can only ever carry the SkillCard permissions above.
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,namespace=system,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,namespace=system,verbs=get;list;watch;create;update;patch
 
 // Reconcile handles SkillCollection reconciliation.
 //

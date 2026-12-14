@@ -209,13 +209,15 @@ type AgentRunReconciler struct {
 	apiReader client.Reader
 }
 
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/finalizers,verbs=update
-// +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;delete
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;delete
+// Rules go into a namespaced Role rather than the ClusterRole: see CacheOptions.
+// "system" is the namespace placeholder kustomize rewrites.
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/status,namespace=system,verbs=get;update;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/finalizers,namespace=system,verbs=update
+// +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,namespace=system,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods,namespace=system,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups="",resources=configmaps,namespace=system,verbs=get;list;watch;create;update;delete
 
 // Reconcile handles AgentRun reconciliation.
 //

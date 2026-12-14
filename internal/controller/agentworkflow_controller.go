@@ -47,9 +47,9 @@ type AgentWorkflowReconciler struct {
 	Scheme *runtime.Scheme
 }
 
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflows,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflows/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflows/finalizers,verbs=update
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflows,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflows/status,namespace=system,verbs=get;update;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflows/finalizers,namespace=system,verbs=update
 
 // Reconcile handles AgentWorkflow reconciliation.
 //
