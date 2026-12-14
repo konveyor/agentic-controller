@@ -1,4 +1,4 @@
-kind: enhancement
+kind: breaking
 description: >
   Let the controller serve one namespace and hold no access to any other. With
   POD_NAMESPACE set, the controller watches and reconciles that namespace only,
@@ -9,4 +9,9 @@ description: >
   namespace and gives them no status. The controller now reports ready only once
   its caches have synced, so a Role and POD_NAMESPACE that do not match show as a
   pod that never becomes ready. Installs through config/default still serve every
-  namespace.
+  namespace. Before upgrading an operator install, let active runs in other
+  namespaces finish, then recreate the agentic resources from those namespaces,
+  and the Secrets they use, in the operand namespace. Remove any agentic_fqin override that pins
+  an older controller image, which cannot run with the namespaced Role. Overlays
+  that use config/rbac and config/manager without config/default must add
+  config/all-namespaces to keep serving every namespace.

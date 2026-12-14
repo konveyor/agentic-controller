@@ -224,6 +224,23 @@ kubectl get pods -n agentic-controller-system
 > leave out `config/all-namespaces`. The controller logs which it is doing at
 > startup.
 
+> **Upgrading from a controller that served every namespace.** This affects
+> operator installs, and overlays that use `config/rbac` and `config/manager`
+> without `config/default`. Before upgrading, list the agentic resources in
+> every namespace:
+>
+> ```bash
+> kubectl get gateways.konveyor.io,agents.konveyor.io,agentruns.konveyor.io,agentworkflows.konveyor.io,agentworkflowruns.konveyor.io,skillcards.konveyor.io,skillcollections.konveyor.io -A
+> ```
+>
+> Let active runs outside the controller's namespace finish, then recreate the
+> other resources, and the Secrets they use, in that namespace. Any left behind
+> keep their last status, so an old `Ready` there no longer means anything, and
+> finished runs are no longer cleaned up. They can still be deleted as usual.
+> If the Tackle CR sets `agentic_fqin` to an older controller image, remove it:
+> that image needs the cluster-wide access the upgrade takes away. An overlay
+> that has to keep serving every namespace must add `config/all-namespaces`.
+
 Deploy the default domain resources — the SkillCards and SkillCollection
 that make up the skill catalog, plus the Agents and the
 `java-ee-to-quarkus` AgentWorkflows the UI presents for users to run
