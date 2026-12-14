@@ -29,6 +29,7 @@ import (
 	"github.com/konveyor/migration-harness/internal/params"
 	"github.com/konveyor/migration-harness/internal/prompt"
 	"github.com/konveyor/migration-harness/internal/proxy"
+	"github.com/konveyor/migration-harness/internal/supervisor"
 	"github.com/konveyor/migration-harness/internal/tee"
 	"github.com/konveyor/migration-harness/internal/watcher"
 )
@@ -562,6 +563,66 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 			emitPlan("completed", "in_progress", "pending")
 		}
 	})
+	// The supervisor (#383): on efficient-tier models, watch the primary
+	// prompt's tool calls for loops. The person watching is the
+	// supervisor: while a viewer is attached it leaves the decision to
+	// them. With ask_user mounted it steers the agent to check in — call
+	// ask_user with a status summary and choices — which parks the turn
+	// until the human answers (ADR 0017 Decision 6 makes a steer asking to
+	// check in and the blocking question compose); without it, it only
+	// advises them (the pattern and a suggested steer, as a notice). With nobody watching — an unattended pipeline
+	// run — it acts: each pattern is steered once, and if the agent keeps
+	// going the turn is stopped and the handoff below commits the work.
+	// It ignores the handoff prompt's own calls.
+	var primaryDone atomic.Bool
+	if cfg.Supervisor {
+		sup := supervisor.New()
+		logging.Info("supervisor on (gateway tier %q): watching tool calls for loops", cfg.GatewayTier)
+		session.SetToolCallHandler(func(tc acp.ToolCall) {
+			if primaryDone.Load() {
+				return
+			}
+			d := sup.Observe(tc.Title, tc.RawInput)
+			if d.Kind != supervisor.None && teeSrv != nil && teeSrv.Watched() && cfg.HITLAsk {
+				logging.Warn("supervisor (%s): asking the agent to check in with the viewer — %s", d.Rule, d.Message)
+				emitNotice("supervisor (%s): %s — asking the agent to check in with you", d.Rule, d.Message)
+				go func() {
+					if err := session.Steer(ctx, checkInSteer(d)); err != nil {
+						logging.Warn("supervisor check-in steer: %s", red.redact(err.Error()))
+					}
+				}()
+				return
+			}
+			if d.Kind != supervisor.None && teeSrv != nil && teeSrv.Watched() {
+				switch d.Kind {
+				case supervisor.Steer:
+					logging.Warn("supervisor (%s): advising the viewer — %s", d.Rule, d.Message)
+					emitNotice("supervisor (%s) — suggested steer: %s", d.Rule, d.Message)
+				case supervisor.Stop:
+					logging.Warn("supervisor (%s): advising the viewer to stop — %s", d.Rule, d.Message)
+					emitNotice("supervisor (%s) — suggests stopping this run: %s. Cancel to stop it; "+
+						"the agent will commit its work and write a handoff first", d.Rule, d.Message)
+				}
+				return
+			}
+			switch d.Kind {
+			case supervisor.Steer:
+				logging.Warn("supervisor (%s): steering — %s", d.Rule, d.Message)
+				emitNotice("supervisor (%s): %s", d.Rule, d.Message)
+				// Steer waits for the runtime's answer; the handler runs
+				// on SendPrompt's goroutine, which must keep reading.
+				go func() {
+					if err := session.Steer(ctx, "Supervisor: "+d.Message); err != nil {
+						logging.Warn("supervisor steer: %s", red.redact(err.Error()))
+					}
+				}()
+			case supervisor.Stop:
+				logging.Warn("supervisor (%s): stopping the turn — %s", d.Rule, d.Message)
+				emitNotice("supervisor stopped the run (%s): %s", d.Rule, d.Message)
+				session.StopTurn(d.Message)
+			}
+		})
+	}
 	// Sent-at is the floor on the search of goose's stdio for the reason a
 	// failed call does not carry (#323): an error goose logged before this
 	// prompt belongs to something else.
@@ -573,6 +634,7 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// near to be about it. Taken before anything else runs, so the
 	// measurement is of the call and not of the work below it.
 	promptReturnedAt := time.Now()
+	primaryDone.Store(true)
 	if primaryResult != nil {
 		turnBase = primaryResult.TurnsUsed
 		turnsSeen.Store(int64(turnBase))
@@ -596,11 +658,17 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// session/cancel), so check it before the viewer-cancel case and give it
 	// its own message rather than blaming a viewer.
 	hitlUnanswered := session.HITLGateUnanswered()
+	// The supervisor's stop also surfaces as stopReason=cancelled; it is
+	// the harness's own decision, not a viewer's.
+	supervisorStop := session.StoppedBy()
 	viewerCancelled := err == nil && primaryResult != nil &&
-		primaryResult.StopReason == "cancelled" && !primaryResult.CostLimitReached && !hitlUnanswered
+		primaryResult.StopReason == "cancelled" && !primaryResult.CostLimitReached && !hitlUnanswered &&
+		supervisorStop == ""
 	switch {
 	case hitlUnanswered:
 		logging.Err("run stopped: an ask_user question went unanswered (HITL gate, fail-closed)")
+	case supervisorStop != "":
+		logging.Warn("run stopped by the supervisor: %s", supervisorStop)
 	case viewerCancelled:
 		logging.Warn("run cancelled by an attached viewer")
 	}
@@ -627,14 +695,35 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		emitNotice("the model call failed: %s", promptDetail)
 	}
 
-	// 9b. One-shot handoff prompt when a limit was reached (ADR 0011).
-	// A handoff-prompt error is logged only — the limit-reached outcome
-	// stands regardless; the watcher has been auto-pushing throughout
-	// the run, so real work isn't lost even if this best-effort round
-	// trip fails.
+	// 9b. One-shot handoff prompt when a limit was reached (ADR 0011) or
+	// an attached viewer cancelled the run (#383). A handoff-prompt
+	// error is logged only — the outcome stands regardless; the watcher
+	// has been pushing the agent's commits throughout the run, so
+	// committed work isn't lost even if this best-effort round trip
+	// fails. The tee still relays a viewer's session/cancel during the
+	// handoff, so a second cancel stops it.
 	var handoffResult *acp.PromptResult
-	if stageOutcome == outcomeLimitReached {
-		logging.Warn("execution limit reached (%s) — sending handoff prompt", limit)
+	cause := stopNone
+	switch {
+	case hitlUnanswered:
+		cause = stopUnanswered
+	case supervisorStop != "":
+		cause = stopSupervisor
+	case viewerCancelled:
+		cause = stopViewer
+	}
+	if handoffText, ok := handoffPrompt(stageOutcome, cause, supervisorStop, cfg.HITLCancelHandoff); ok {
+		switch {
+		case stageOutcome == outcomeLimitReached:
+			logging.Warn("execution limit reached (%s) — sending handoff prompt", limit)
+		case cause == stopSupervisor:
+			logging.Warn("sending handoff prompt so the agent can commit its work before the supervisor's stop")
+		case cause == stopUnanswered:
+			logging.Warn("sending handoff prompt so the agent can commit its work and record the open question (the run still fails: HITL gate)")
+		default:
+			logging.Warn("sending handoff prompt so the agent can commit its work (cancel again to stop it; HARNESS_HITL_CANCEL_HANDOFF=off to skip)")
+			emitNotice("run cancelled by viewer — asking the agent to write a handoff and commit its work; cancel again to stop it now")
+		}
 		// ACP cost is session-cumulative (combineUsage relies on the same
 		// fact), so the handoff call must compare against the full
 		// configured MaxCost, not the primary's reserved CostLimit —
@@ -644,10 +733,10 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		// before being cancelled itself.
 		var handoffErr error
 		handoffResult, handoffErr = session.SendPrompt(ctx, sessionID, []acp.ContentBlock{
-			{Type: "text", Text: handoffPromptText},
+			{Type: "text", Text: handoffText},
 		}, cfg.MaxCost)
 		if handoffErr != nil {
-			logging.Warn("handoff prompt: %s — continuing, the limit-reached outcome stands", red.redact(handoffErr.Error()))
+			logging.Warn("handoff prompt: %s — continuing, the %s outcome stands", red.redact(handoffErr.Error()), stageOutcome)
 		}
 		if handoffResult != nil {
 			logAgentClosingMessage(handoffResult, red)
@@ -887,6 +976,10 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 			emitOutcome("run stopped — an ask_user question went unanswered (no human to decide); partial work pushed to branch %s", creds.Branch)
 		case hitlUnanswered:
 			emitOutcome("run stopped — an ask_user question went unanswered (no human to decide); no commits to push")
+		case supervisorStop != "" && pushed:
+			emitOutcome("run stopped by the supervisor (%s) — partial work pushed to branch %s", supervisorStop, creds.Branch)
+		case supervisorStop != "":
+			emitOutcome("run stopped by the supervisor (%s) — no commits to push", supervisorStop)
 		case viewerCancelled && pushed:
 			emitOutcome("run cancelled by viewer — partial work pushed to branch %s", creds.Branch)
 		case viewerCancelled:

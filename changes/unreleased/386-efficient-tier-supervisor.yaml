@@ -1,0 +1,7 @@
+kind: feature
+description: >
+  Add a harness supervisor for efficient-tier models that spots a run going in
+  circles (repeated reads and commands, dead ends such as the Maven cache). It
+  asks a watching human to decide, through an ask_user check-in or a notice, and
+  steers or stops the run with a handoff only when nobody is watching. An
+  unanswered ask_user question now also gets a handoff before the run fails.

@@ -79,6 +79,23 @@ type Config struct {
 	// the run session are relayed onto the run connection (default on;
 	// HARNESS_HITL_STEER=off makes the run stream watch-only).
 	HITLSteer bool
+	// HITLCancelHandoff: when an attached viewer cancels the run, or the
+	// HITL gate stops it on an unanswered ask_user question, the agent
+	// gets the one-shot handoff prompt (write .konveyor/handoff.md, commit
+	// its work; for a question, record it as open) before the stage
+	// finalizes, as on a limit (#383). The outcome does not change. A
+	// second cancel during the handoff stops it. Default on;
+	// HARNESS_HITL_CANCEL_HANDOFF=off finalizes straight after the stop.
+	HITLCancelHandoff bool
+	// GatewayTier is the run's Gateway tier (KONVEYOR_GATEWAY_TIER, e.g.
+	// "efficient" or "premium"; ADR 0014). Empty when the Gateway names none.
+	GatewayTier string
+	// Supervisor: watch the primary prompt's tool calls for loops
+	// (internal/supervisor, #383). With a viewer attached it only advises
+	// them; with nobody watching it steers the agent once per pattern and
+	// stops the turn (then the handoff) if it keeps going. On for the
+	// efficient tier; HARNESS_SUPERVISOR=on|off overrides either way.
+	Supervisor bool
 	// HITLAsk: the agent gets an ask_user tool (the harness's own stdio
 	// MCP server) whose questions reach attached viewers as
 	// elicitation/create asks and block the turn until answered; with
@@ -247,6 +264,10 @@ func LoadFromEnv() (*Config, error) {
 	// (and steering), so only an explicit opt-out disables them.
 	cfg.ACPTee = !envSwitchedOff("HARNESS_ACP_TEE")
 	cfg.HITLSteer = !envSwitchedOff("HARNESS_HITL_STEER")
+	cfg.HITLCancelHandoff = !envSwitchedOff("HARNESS_HITL_CANCEL_HANDOFF")
+	cfg.GatewayTier = strings.TrimSpace(os.Getenv("KONVEYOR_GATEWAY_TIER"))
+	cfg.Supervisor = (strings.EqualFold(cfg.GatewayTier, "efficient") || envSwitchedOn("HARNESS_SUPERVISOR")) &&
+		!envSwitchedOff("HARNESS_SUPERVISOR")
 	// ask_user is the exception: it is the one HITL feature that can FAIL
 	// a run (an unanswered question, ADR 0017), so it is opt-in.
 	cfg.HITLAsk = (cfg.Params.Execution.AskUser || envSwitchedOn("HARNESS_HITL_ASK")) &&

@@ -1,0 +1,6 @@
+kind: enhancement
+description: >
+  When an attached viewer cancels a run, the harness now sends the one-shot
+  handoff prompt before finalizing, so the agent can write its handoff and
+  commit its work instead of leaving uncommitted edits behind; a second
+  cancel stops the handoff, and HARNESS_HITL_CANCEL_HANDOFF=off turns it off.

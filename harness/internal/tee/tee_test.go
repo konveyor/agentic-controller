@@ -1367,3 +1367,33 @@ func TestReplayKeepsOnlyLatestOutcome(t *testing.T) {
 		t.Errorf("replayed outcome is not the latest: %s", replay[0])
 	}
 }
+
+// Watched is what the supervisor asks before acting on its own: a run
+// with an attached, responsive viewer has a human supervising it.
+func TestWatched(t *testing.T) {
+	_, _, s := startTee(t, Config{SteerEnabled: true})
+	if s.Watched() {
+		t.Fatal("Watched() with no viewer attached")
+	}
+	v, err := dialViewer(t, s, testKey)
+	if err != nil {
+		t.Fatalf("dial viewer: %v", err)
+	}
+	if !s.Watched() {
+		t.Fatal("Watched() false with a viewer attached")
+	}
+	// A viewer that let an ask time out has gone quiet: nobody is watching.
+	s.responsive.Store(false)
+	if s.Watched() {
+		t.Error("Watched() true with an unresponsive viewer")
+	}
+	s.responsive.Store(true)
+	v.conn.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for s.Watched() {
+		if time.Now().After(deadline) {
+			t.Fatal("Watched() still true after the viewer left")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

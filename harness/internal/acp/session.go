@@ -40,6 +40,16 @@ type SessionClient struct {
 
 	turnMu      sync.Mutex
 	turnHandler func(turnsUsed int)
+	toolHandler func(ToolCall)
+
+	// runID is the active run the runtime announced (session_info_update),
+	// which Steer names as expectedRunId.
+	runID atomic.Value // string
+
+	// stopReason is set by StopTurn: why the harness itself cancelled the
+	// turn, as opposed to a viewer or a limit.
+	stopMu     sync.Mutex
+	stopReason string
 }
 
 // NewSessionClient creates a session client from an existing WebSocket
@@ -467,9 +477,11 @@ func (c *SessionClient) SendPrompt(ctx context.Context, sessionID string, conten
 	cancelSent := false
 
 	process := func(n *RPCResponse) {
-		if isToolCall(n) {
+		c.noteRunID(n)
+		if tc, ok := parseToolCall(n); ok {
 			result.TurnsUsed++
 			c.turnAdvanced(result.TurnsUsed)
+			c.toolCalled(tc)
 		}
 		handlePromptNotification(n, result)
 		trackUsage(n, result, &sawCost)

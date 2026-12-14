@@ -11,6 +11,7 @@ import (
 	"github.com/konveyor/migration-harness/internal/acp"
 	"github.com/konveyor/migration-harness/internal/git"
 	"github.com/konveyor/migration-harness/internal/logging"
+	"github.com/konveyor/migration-harness/internal/supervisor"
 )
 
 // gitWriteAccessPrefix opens the stop reason of every run stopped by the
@@ -113,6 +114,78 @@ const stopReasonMaxTurns = "max_turn_requests"
 // the original task after writing the handoff instead of ending its
 // turn.
 const handoffPromptText = "You have reached your execution limit and must stop working on the original task now, regardless of what remains incomplete. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed and what remains, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
+
+// cancelHandoffPromptText is sent once when an attached viewer cancels
+// the run (#383). The cancel stops the turn mid-step, and the harness
+// only pushes commits the agent made, so without this any uncommitted
+// edits are lost. Same instructions as handoffPromptText, but it says
+// who stopped the run so the agent does not report a limit it never hit.
+const cancelHandoffPromptText = "A person watching this run has stopped it, so you must stop working on the original task now, regardless of what remains incomplete. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed and what remains, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
+
+// supervisorHandoffPromptFormat is sent once when the harness's
+// supervisor stopped the turn because the agent kept repeating itself
+// (#383); %s is the supervisor's reason. Besides the usual handoff it
+// asks what the agent was trying, so the next run does not start the
+// same loop.
+const supervisorHandoffPromptFormat = "The harness stopped this run because it was repeating actions without progress (%s), so you must stop working on the original task now, regardless of what remains incomplete. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed, what remains, and what you were trying when you were stopped and why it was not working, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
+
+// unansweredHandoffPromptText is sent once when the HITL gate stopped
+// the turn because an ask_user question went unanswered (ADR 0017). The
+// run still fails closed; this only keeps the work and records the open
+// question, so a human can answer it on the branch and the run can resume
+// (ADR 0023's record-plus-stage-boundary path). The agent must not ask
+// again: with nobody answering, a second question would cancel the
+// handoff too.
+const unansweredHandoffPromptText = "Nobody answered your question, so this run is stopping now and you must stop working on the original task, regardless of what remains incomplete. Do not call ask_user again. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed, what remains, and, under a heading `Open questions`, the question you asked with its options and the one you recommend, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
+
+// checkInSteer is the supervisor's steer to a watched run with ask_user
+// mounted: stop and ask the human how to go on. It is worded as a
+// request to pause and check in, which the ask_user prompt guideline
+// (ADR 0017 Decision 6) turns into a blocking question.
+func checkInSteer(d supervisor.Decision) string {
+	finding := d.Message
+	if d.Kind == supervisor.Stop {
+		finding = "the supervisor would stop this run: " + d.Message
+	}
+	return "Supervisor: " + finding + " Pause now and check in with the human before doing anything else: call " +
+		"ask_user with a short status summary (what you have done, what you are trying and why it is not " +
+		"working) and offer these choices: continue as you are, change approach, or stop and hand off. Do not " +
+		"make any other tool call until they answer, then do what they chose."
+}
+
+// stopCause is why the primary turn ended early, when it was not a limit.
+type stopCause int
+
+const (
+	stopNone stopCause = iota
+	// stopViewer: an attached viewer cancelled the run.
+	stopViewer
+	// stopUnanswered: the HITL gate cancelled the turn on an unanswered
+	// ask_user question.
+	stopUnanswered
+	// stopSupervisor: the harness's supervisor stopped the turn.
+	stopSupervisor
+)
+
+// handoffPrompt picks the one-shot wind-down prompt a stopped turn
+// gets, if any: the limit handoff (ADR 0011); the supervisor handoff,
+// with supervisorReason; or, when hitlHandoff is on, the cancel handoff
+// for a viewer's cancel and the unanswered-question handoff for the HITL
+// gate. A turn that succeeded or failed on its own gets none.
+func handoffPrompt(o outcome, cause stopCause, supervisorReason string, hitlHandoff bool) (string, bool) {
+	switch {
+	case o == outcomeLimitReached:
+		return handoffPromptText, true
+	case cause == stopSupervisor:
+		return fmt.Sprintf(supervisorHandoffPromptFormat, supervisorReason), true
+	case cause == stopViewer && hitlHandoff:
+		return cancelHandoffPromptText, true
+	case cause == stopUnanswered && hitlHandoff:
+		return unansweredHandoffPromptText, true
+	default:
+		return "", false
+	}
+}
 
 // classifyOutcome maps a SendPrompt result to a run outcome and, when
 // the outcome is a limit, which limit fired. nativeMaxTurns is the
