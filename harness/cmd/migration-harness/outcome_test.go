@@ -207,6 +207,45 @@ func TestClassifyOutcome(t *testing.T) {
 	}
 }
 
+func TestHandoffPrompt(t *testing.T) {
+	tests := []struct {
+		name            string
+		outcome         outcome
+		viewerCancelled bool
+		cancelHandoff   bool
+		want            string
+	}{
+		{"limit reached", outcomeLimitReached, false, true, handoffPromptText},
+		{"limit reached, cancel handoff off", outcomeLimitReached, false, false, handoffPromptText},
+		{"viewer cancelled", outcomeFailed, true, true, cancelHandoffPromptText},
+		{"viewer cancelled, cancel handoff off", outcomeFailed, true, false, ""},
+		{"failed", outcomeFailed, false, true, ""},
+		{"succeeded", outcomeSucceeded, false, true, ""},
+		{"refused", outcomeRefused, false, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := handoffPrompt(tt.outcome, tt.viewerCancelled, tt.cancelHandoff)
+			if got != tt.want || ok != (tt.want != "") {
+				t.Errorf("handoffPrompt() = %.40q, %v; want %.40q, %v", got, ok, tt.want, tt.want != "")
+			}
+		})
+	}
+}
+
+// The cancel handoff asks for the same work as the limit handoff — the
+// handoff file and one commit, then stop — and must not claim a limit.
+func TestCancelHandoffPromptText(t *testing.T) {
+	for _, want := range []string{".konveyor/handoff.md", "single commit", "end your turn immediately"} {
+		if !strings.Contains(cancelHandoffPromptText, want) {
+			t.Errorf("cancelHandoffPromptText lacks %q", want)
+		}
+	}
+	if strings.Contains(cancelHandoffPromptText, "limit") {
+		t.Error("cancelHandoffPromptText mentions a limit; a viewer stopped the run")
+	}
+}
+
 func TestCombineUsageNoHandoff(t *testing.T) {
 	primary := &acp.PromptResult{TurnsUsed: 5, Cost: 2.5, ContextUsed: 1000, ContextSize: 200000}
 	got := combineUsage(primary, nil)

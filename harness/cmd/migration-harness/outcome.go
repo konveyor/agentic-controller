@@ -114,6 +114,28 @@ const stopReasonMaxTurns = "max_turn_requests"
 // turn.
 const handoffPromptText = "You have reached your execution limit and must stop working on the original task now, regardless of what remains incomplete. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed and what remains, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
 
+// cancelHandoffPromptText is sent once when an attached viewer cancels
+// the run (#383). The cancel stops the turn mid-step, and the harness
+// only pushes commits the agent made, so without this any uncommitted
+// edits are lost. Same instructions as handoffPromptText, but it says
+// who stopped the run so the agent does not report a limit it never hit.
+const cancelHandoffPromptText = "A person watching this run has stopped it, so you must stop working on the original task now, regardless of what remains incomplete. Do only this: write a handoff to `.konveyor/handoff.md` documenting what you completed and what remains, then commit both your current work and `.konveyor/handoff.md` together in a single commit. Once that commit succeeds, end your turn immediately — do not resume the original task or perform any further actions."
+
+// handoffPrompt picks the one-shot wind-down prompt a stopped turn
+// gets, if any: the limit handoff (ADR 0011), or the cancel handoff
+// when a viewer stopped the run and cancelHandoff is on. A turn that
+// succeeded, failed, or stopped on an unanswered question gets none.
+func handoffPrompt(o outcome, viewerCancelled, cancelHandoff bool) (string, bool) {
+	switch {
+	case o == outcomeLimitReached:
+		return handoffPromptText, true
+	case viewerCancelled && cancelHandoff:
+		return cancelHandoffPromptText, true
+	default:
+		return "", false
+	}
+}
+
 // classifyOutcome maps a SendPrompt result to a run outcome and, when
 // the outcome is a limit, which limit fired. nativeMaxTurns is the
 // GOOSE_MAX_TURNS value actually configured for this run (0 if maxTurns
