@@ -1,0 +1,7 @@
+kind: feature
+description: >
+  Help the javaee-to-quarkus agent use only APIs that exist: a find-class script
+  looks up where a class lives on the JDK and the project's classpath and lists
+  its methods, check-compile adds a hint naming the real class or package under
+  each error about one that does not exist, and SKILL.md says which javax
+  packages Java SE keeps and to look a class up before importing it.
