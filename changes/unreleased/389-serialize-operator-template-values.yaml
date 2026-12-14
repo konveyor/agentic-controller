@@ -1,0 +1,5 @@
+kind: bugfix
+description: >
+  Serialize every templated value in the operator manifests for the agentic
+  controller, so a setting that contains quotes or newlines renders as written.
+  Manifests rendered from the default settings are unchanged.
