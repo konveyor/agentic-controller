@@ -177,13 +177,42 @@ kubectl get pods -n agentic-controller-system
 > **Upgrading a running controller:** rerun `make deploy IMG=$IMG` rather
 > than restarting the pod or patching the Deployment's image. Two things are
 > versioned with the image and only `make deploy` re-applies them: the
-> manager ClusterRole, and the `SKILL_LOADER_IMAGE` env var (the image
+> manager roles, and the `SKILL_LOADER_IMAGE` env var (the image
 > carrying `/skill-loader`, normally the controller's own — kustomize keeps
 > it equal to the manager image). A bare `kubectl rollout restart` onto a
-> newer image crash-loops on the missing env var, and a stale ClusterRole
-> shows up as `Failed to watch ... forbidden` in the controller log. If you
-> manage the Deployment outside kustomize, set `SKILL_LOADER_IMAGE` to the
-> manager image yourself.
+> newer image crash-loops on the missing env var, and a stale role
+> shows up as `Failed to watch ... forbidden` in the controller log and a
+> pod that does not become ready. If you manage the Deployment outside
+> kustomize, set `SKILL_LOADER_IMAGE` to the manager image yourself.
+
+> **Which namespaces the controller serves.** `make deploy` keeps the
+> controller in a namespace of its own and lets it serve every other one,
+> which takes cluster-wide access to Secrets, ServiceAccounts, Roles and
+> RoleBindings, among others. Anyone who can run a pod in
+> `agentic-controller-system` can use that access, so keep that namespace to
+> administrators. The operator installs the controller next to the resources
+> it serves and grants it that namespace only; `POD_NAMESPACE` on the
+> Deployment tells it to watch nothing else. Resources in any other namespace
+> are ignored and never get a status. For the same in an overlay of your own,
+> leave out `config/all-namespaces`. The controller logs which it is doing at
+> startup.
+
+> **Upgrading from a controller that served every namespace.** This affects
+> operator installs, and overlays that use `config/rbac` and `config/manager`
+> without `config/default`. Before upgrading, list the agentic resources in
+> every namespace:
+>
+> ```bash
+> kubectl get gateways.konveyor.io,agents.konveyor.io,agentruns.konveyor.io,agentworkflows.konveyor.io,agentworkflowruns.konveyor.io,skillcards.konveyor.io,skillcollections.konveyor.io -A
+> ```
+>
+> Let active runs outside the controller's namespace finish, then recreate the
+> other resources, and the Secrets they use, in that namespace. Any left behind
+> keep their last status, so an old `Ready` there no longer means anything, and
+> finished runs are no longer cleaned up. They can still be deleted as usual.
+> If the Tackle CR sets `agentic_fqin` to an older controller image, remove it:
+> that image needs the cluster-wide access the upgrade takes away. An overlay
+> that has to keep serving every namespace must add `config/all-namespaces`.
 
 Deploy the default domain resources — the SkillCards and SkillCollection
 that make up the skill catalog, plus the Agents and the
@@ -622,8 +651,11 @@ means one or both of:
 - The Agents, Gateways, and credential Secrets were created in another
   namespace (often whatever the kubectl context defaulted to). Hub cannot
   see them from `konveyor-tackle`. Recreate them in the Hub namespace with
-  the `-n "$KONVEYOR_NS"` commands above; the cluster-scoped controller
-  reconciles them wherever they are.
+  the `-n "$KONVEYOR_NS"` commands above. A controller from `make deploy`
+  reconciles them wherever they are. The operator's serves only the Hub
+  namespace: anything created elsewhere is accepted by the cluster but stays
+  without a status. If `READY` or `PHASE` stays empty, check the namespace
+  first.
 
 Confirm with `kubectl auth can-i list agents.konveyor.io
 --as=system:serviceaccount:konveyor-tackle:tackle-hub -n konveyor-tackle`

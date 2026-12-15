@@ -79,6 +79,12 @@ spec:
           # image above and the two must be kept in step.
           - name: SKILL_LOADER_IMAGE
             value: controller:latest
+          # The one namespace the controller serves, matching the namespaced
+          # Role in config/rbac. config/all-namespaces unsets it.
+          - name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
         ports:
         - containerPort: 8081
           name: health
