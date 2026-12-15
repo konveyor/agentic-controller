@@ -91,7 +91,11 @@ catalog/skills/
 ├── plan/SKILL.md
 ├── execute/SKILL.md
 ├── verify/SKILL.md
-└── javaee-to-quarkus/SKILL.md
+├── javaee-to-quarkus/SKILL.md
+├── rgctl/SKILL.md
+├── rgctl-migrate/SKILL.md
+├── rgctl-review/SKILL.md
+└── rgctl-vuln/SKILL.md
 ```
 
 Its `catalog/Containerfile` is:
