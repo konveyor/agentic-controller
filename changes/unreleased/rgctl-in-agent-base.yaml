@@ -1,0 +1,6 @@
+kind: feature
+description: >
+  Ship rgctl in agent-base, so every language image carries the code knowledge
+  graph the migration skills query. Pinned by version and per-architecture
+  SHA256, using the static musl build because the gnu build needs a newer glibc
+  than UBI 10 provides.

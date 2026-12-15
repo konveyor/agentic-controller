@@ -56,6 +56,37 @@ COPY --from=goose-builder /usr/local/bin/goose /usr/local/bin/goose
 
 FROM ${GOOSE_IMAGE} AS goose
 
+# --- rgctl stage ---
+# rgctl ships as a prebuilt release archive rather than a package, so it is
+# fetched and checksum-verified in a stage of its own and copied in. The
+# tarball and the fetch never reach the shipped filesystem that way.
+#
+# The musl archive is deliberate. The gnu build links against glibc >= 2.43,
+# newer than UBI 10 provides, so the dynamically linked binary will not run
+# in the runtime stage; the static musl one has no such dependency.
+#
+# One checksum per architecture, because the release publishes one archive
+# per architecture and a single digest cannot cover both. TARGETARCH is set
+# by the builder for each entry of a multi-arch build, and an unrecognised
+# value fails the build rather than silently shipping no rgctl.
+FROM registry.access.redhat.com/ubi10/ubi:latest AS rgctl-dist
+ARG RGCTL_VERSION=0.4.29
+ARG RGCTL_SHA256_AMD64=8da368ba8432111f5a837687129cd34fb0f24768d76087d3eeca973311ceb10d
+ARG RGCTL_SHA256_ARM64=274480196455d32460c80910e134c394021ef71d64345e4ef5ba960681a61998
+ARG TARGETARCH
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64) triple=x86_64-unknown-linux-musl;  sha="${RGCTL_SHA256_AMD64}" ;; \
+      arm64) triple=aarch64-unknown-linux-musl; sha="${RGCTL_SHA256_ARM64}" ;; \
+      *) echo "rgctl: unsupported TARGETARCH '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac; \
+    curl -sSfL -o /tmp/rgctl.tar.gz \
+      "https://github.com/rgctl/rgctl/releases/download/v${RGCTL_VERSION}/rgctl-${RGCTL_VERSION}-${triple}.tar.gz"; \
+    echo "${sha}  /tmp/rgctl.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/rgctl.tar.gz -C /usr/local/bin rgctl; \
+    rm /tmp/rgctl.tar.gz; \
+    rgctl --version
+
 # --- Build stage ---
 # Red Hat go-toolset (not upstream golang) is required for FIPS: built with
 # CGO_ENABLED=1 + GOEXPERIMENT=strictfipsruntime, the Go crypto routes through
@@ -89,6 +120,12 @@ RUN dnf install -y \
 
 # Copy goose binary from the goose stage
 COPY --from=goose /usr/local/bin/goose /usr/local/bin/goose
+
+# rgctl, the code knowledge graph the migration skills query. It is a tool
+# the agent runs, not a skill it reads, so it belongs in the image rather
+# than in a SkillCard. Here in agent-base rather than the language images
+# because rgctl is language-agnostic and every language image extends this.
+COPY --from=rgctl-dist /usr/local/bin/rgctl /usr/local/bin/rgctl
 
 ENV PATH="/opt/migration-harness/bin:${PATH}"
 ENV HARNESS_WORK_DIR=/workspace/repo
