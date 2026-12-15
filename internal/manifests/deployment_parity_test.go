@@ -58,8 +58,9 @@ const (
 	operatorDeployment = "../../config/operator/deployment.yaml.j2"
 )
 
-// jinjaExpr matches a `{{ ... }}` Jinja substitution so it can be replaced with
-// a plain scalar, making the operator template parseable as YAML.
+// jinjaExpr matches a `{{ ... }}` Jinja substitution. Each one renders a whole
+// scalar, quotes included, so replacing it with a scalar makes the operator
+// template parseable as YAML.
 var jinjaExpr = regexp.MustCompile(`\{\{[^}]*\}\}`)
 
 func TestDeploymentContainerParity(t *testing.T) {
@@ -89,18 +90,21 @@ func managerContainer(t *testing.T, path string, stripJinja bool) corev1.Contain
 		t.Fatalf("read %s: %v", path, err)
 	}
 	if stripJinja {
-		// These defaults match roles/tackle/defaults/main.yml in the operator.
+		// What each expression renders to with the defaults from
+		// roles/tackle/defaults/main.yml in the operator.
 		// Require resource and diagnostics variables so hardcoding a setting
 		// cannot silently remove its Tackle CR override.
 		templateDefaults := map[string]string{
-			"agentic_container_limits_cpu":                                                "500m",
-			"agentic_container_limits_memory":                                             "400Mi",
-			"agentic_container_requests_cpu":                                              "10m",
-			"agentic_container_requests_memory":                                           "64Mi",
-			"agentic_metrics_bind_address":                                                ":8443",
-			"agentic_pprof_bind_address":                                                  "0",
-			"agentic_memory_log_interval":                                                 "30s",
-			"(not (openshift_cluster | bool and agentic_metrics_enabled | bool)) | lower": "true",
+			"agentic_container_limits_cpu | string | to_json":      `"500m"`,
+			"agentic_container_limits_memory | string | to_json":   `"400Mi"`,
+			"agentic_container_requests_cpu | string | to_json":    `"10m"`,
+			"agentic_container_requests_memory | string | to_json": `"64Mi"`,
+
+			"('--metrics-bind-address=' ~ agentic_metrics_bind_address) | string | to_json": `"--metrics-bind-address=:8443"`,
+			"('--pprof-bind-address=' ~ agentic_pprof_bind_address) | string | to_json":     `"--pprof-bind-address=0"`,
+			"('--memory-log-interval=' ~ agentic_memory_log_interval) | string | to_json":   `"--memory-log-interval=30s"`,
+
+			"(not (openshift_cluster | bool and agentic_metrics_enabled | bool)) | to_json": "true",
 		}
 		raw = jinjaExpr.ReplaceAllFunc(raw, func(expr []byte) []byte {
 			name := strings.TrimSpace(string(expr[2 : len(expr)-2]))
