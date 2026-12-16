@@ -6,10 +6,13 @@ For end-to-end authoring instructions, see
 
 ## agentic-controller-agent
 
-Minimal agent image owned by the controller for verification and
-testing. Used by:
-- Gateway verification Jobs (connectivity check)
-- E2E tests (proves the controller → Sandbox → Pod pipeline)
+Minimal agent image owned by the controller for testing. Used by the
+E2E tests (proves the controller → Sandbox → Pod pipeline).
+
+It is published from `main` only, as `:latest`, and is not part of a
+release. Gateway verification Jobs used to run it; they now run the
+controller's own image, which every release tags and an operator bundle
+lists, so a release install no longer pulls this image.
 
 This is NOT the production agent base image. The real agent images
 (harness, goose runtime, language toolchains) are Stream 4 work
