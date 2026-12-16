@@ -19,14 +19,13 @@ AgentRun to trigger execution.
   runtime every run fails at `Init:CreateContainerError` — *invalid mount
   config for type "bind": field Source must not be empty* — whatever the
   Kubernetes version
-- An amd64 cluster, or images you build yourself. Two published images
-  are amd64-only by design (see [`images/README.md`](../images/README.md)):
-  the controller and `agentic-controller-agent`. Each fails on arm64 with
+- An amd64 cluster, or images you build yourself. The published
+  controller image is amd64-only by design (see
+  [`images/README.md`](../images/README.md)). It fails on arm64 with
   *no match for platform in manifest*, in three places — the manager
-  Deployment, the `skill-loader` init container (which runs the
-  controller image) and the Gateway verification Job — each redirectable
-  to a local build (`IMG=` for the first two, `VERIFICATION_IMAGE` for
-  the third). The skill bundle is
+  Deployment, the `skill-loader` init container and the Gateway
+  verification Job, which both run the controller image — and `IMG=`
+  redirects all three to a local build. The skill bundle is
   no longer one of them: `quay.io/konveyor/skills:latest` carries
   `linux/arm64` as of
   [#306](https://github.com/konveyor/agentic-controller/pull/306), so the
@@ -284,9 +283,9 @@ kubectl apply -f dist/install.yaml
 
 ### Running on arm64
 
-The controller and `agentic-controller-agent` images published to quay
-are amd64-only ([`images/README.md`](../images/README.md)), so on an
-arm64 cluster those two need a local build. The skill bundle does not:
+The controller image published to quay is amd64-only
+([`images/README.md`](../images/README.md)), so on an arm64 cluster it
+needs a local build. The skill bundle does not:
 `quay.io/konveyor/skills:latest` is a manifest list covering
 `linux/amd64` and `linux/arm64` as of
 [#306](https://github.com/konveyor/agentic-controller/pull/306), so the
@@ -311,30 +310,11 @@ extra step. That init container is where both inputs meet — it *runs*
 the controller image you just built and *mounts* the skill bundle as an
 image volume — and the bundle half now needs nothing from you.
 
-Gateway verification (step 4) runs the agent image, which `make deploy`
-does not touch, so point the controller at your own build with
-`VERIFICATION_IMAGE` on the manager Deployment. Empty or unset keeps the
-published `quay.io/konveyor/agentic-controller-agent:latest`:
-
-```bash
-make controller-agent-push \
-  CONTROLLER_AGENT_IMG=$REG/agentic-controller-agent:dev
-kubectl set env deployment/agentic-controller-controller-manager \
-  -n agentic-controller-system \
-  VERIFICATION_IMAGE=$REG/agentic-controller-agent:dev
-```
-
-Run that after `make deploy`, not before: a redeploy reapplies the
-manifest's empty value and puts the default back.
-
-To skip the registry, `make controller-agent-build` under a `:dev` tag,
-load it onto the nodes (`minikube image load`, `kind load docker-image`)
-and set `VERIFICATION_IMAGE` to that tag — the Job runs
-`imagePullPolicy: IfNotPresent`, so a loaded image is used as-is.
-
-`hack/setup-e2e.sh` takes the older route on the Kind path: it builds the
-agent image, retags it `:latest` and loads it before deploying, so the
-built-in default resolves locally.
+Gateway verification (step 4) runs the same image: with
+`VERIFICATION_IMAGE` empty, as the manifest ships it, the controller runs
+the Job on `SKILL_LOADER_IMAGE`, so it too follows your build. Set
+`VERIFICATION_IMAGE` on the manager Deployment only to run the probe from
+a different image; it needs `sh`, `curl` and `grep`.
 
 **If you pin an older bundle tag.** The arm64 bundle starts at
 `:latest`; the published tags that predate it — `v0.11.0` with its alphas

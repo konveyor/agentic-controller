@@ -270,13 +270,12 @@ func main() {
 	if err := (&controller.GatewayReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
-		// The verification Job runs the agent image, which is a different
-		// image from the manager's own, so nothing can derive it the way
-		// SKILL_LOADER_IMAGE tracks the controller build. Optional: empty
-		// falls back to controller.DefaultVerificationImage. Set it to
-		// reach a mirror, a private registry, or a locally built arm64
-		// agent image.
-		VerificationImage: os.Getenv("VERIFICATION_IMAGE"),
+		// The verification Job needs only sh, curl and grep, which the
+		// controller's own image carries, so it runs that image by default.
+		// It then follows the controller's release tag, its digest in an
+		// operator bundle and any mirror, instead of pulling a separately
+		// published image. VERIFICATION_IMAGE overrides it.
+		VerificationImage: cmp.Or(os.Getenv("VERIFICATION_IMAGE"), skillLoaderImage),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "Gateway")
 		os.Exit(1)

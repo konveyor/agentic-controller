@@ -141,7 +141,7 @@ class OperatorTemplateTest(unittest.TestCase):
                                          {**defaults, **expected(template, **{name: value})})
 
     def test_null_verification_image_is_empty(self):
-        # Empty keeps the controller's built-in image; "None" would be an image name.
+        # Empty runs the controller's own image; "None" would be an image name.
         rendered = render("deployment.yaml.j2", agentic_verification_image=None)
         self.assertEqual(rendered[f"{MANAGER}.env.1.value"], "")
 
