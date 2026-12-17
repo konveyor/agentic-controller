@@ -1,0 +1,9 @@
+kind: bugfix
+description: >
+  Gateway verification Jobs now run the controller's own image instead of
+  quay.io/konveyor/agentic-controller-agent:latest. That image is built from
+  main only, so release installs were running a main-branch image that their
+  operator bundle does not list and a disconnected cluster cannot mirror. The
+  controller image already has the sh, curl and grep the probe needs, and it
+  carries the release tag, the bundle digest and any mirror. A
+  VERIFICATION_IMAGE environment variable on the manager overrides it.
