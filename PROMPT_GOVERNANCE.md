@@ -25,9 +25,10 @@ enforcement also evidences A.3.2, and the CI validation A.6.2.4 and A.6.2.5.
   `SKILL.md`.
 
 `config/defaults/` is the source of truth for the shipped default Agents,
-workflows and SkillCards: the sync copies these manifests verbatim into the
-operator's `roles/tackle/templates/agentic/defaults/`, which is governed in
-konveyor/operator. The prompt content itself is governed here.
+workflows and SkillCards, and changes to it are reviewed here. The sync copies
+these manifests verbatim into the operator's
+`roles/tackle/templates/agentic/defaults/`, where review checks that the sync
+PR matches what merged here and that every image binding resolves.
 
 `api/skill/` (frontmatter parsing, manifest, assembly) is regular source code
 and follows the repo's normal review flow, but changes to which frontmatter
