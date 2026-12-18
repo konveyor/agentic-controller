@@ -187,6 +187,10 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	// credentials goose can read must not be in it. Maven setup adds the
 	// secrets from the effective settings file before goose starts.
 	red = newRedactor(cfg.APIKey, cfg.HubToken, cfg.ACPSecretKey, creds.Token)
+	if creds.PrivateKey != "" {
+		red.addSecrets(creds.KeyPassphrase)
+		red.addSecrets(privateKeyFragments(creds.PrivateKey)...)
+	}
 
 	if cfg.TargetBranch == creds.Branch {
 		return 1, fmt.Errorf("TARGET_BRANCH %q must differ from source branch", cfg.TargetBranch)
@@ -207,6 +211,11 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	red.addSecrets(proxyPolicy.Secrets()...)
 	restoreGitProxy := git.ConfigureProxy(proxyPolicy.GitProxy)
 	defer restoreGitProxy()
+	// Bounds the dial and handshake of every SSH connection go-git
+	// opens — clone, pushes, watcher pushes — without capping the
+	// transfers themselves.
+	restoreSSHHandshakeBudget := git.LimitSSHHandshake()
+	defer restoreSSHHandshakeBudget()
 
 	mavenProxyWarning, err = prepareMavenSettings(hubClient, cfg.AppID, red, proxyPolicy.HubProxies()...)
 	if err != nil {
@@ -811,12 +820,6 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 	pushOutcome, pushErr := emitPush(fmt.Sprintf("git push to branch %s (final)", creds.Branch), func() (git.PushOutcome, error) {
 		return git.Push(pushCtx, creds, repo, creds.Branch, baseSHA)
 	})
-	// The closing notices ask a different question of the push than the
-	// rung's counter does: not "did the remote move just now" but "is
-	// this run's work on the branch at all". A final push that finds the
-	// remote already up to date still means yes — the watcher put it
-	// there — so only a skipped push counts as nothing to report.
-	pushed := pushOutcome != git.PushSkipped
 	if pushErr != nil {
 		emitOutcome("stage failed — final push error: %v", pushErr)
 		term.ExitCode = 1
@@ -826,19 +829,41 @@ func runStage(cmd *cobra.Command, args []string) (code int, err error) {
 		// carries from the completed turn above, is the actual reason this
 		// stage failed — surface it instead of the stale value.
 		term.StopReason = fmt.Sprintf("final push: %v", pushErr)
+		// The push record says it too. A consumer asking only what the
+		// run pushed has to find "failed" there, not a missing section,
+		// which would read as a run that never got as far as pushing.
+		term.Push = recordPush(creds.Branch, baseSHA, finalPush{
+			outcome: pushOutcome, err: pushErr, landed: int(pushesLanded.Load()),
+		}, red)
 		return 1, fmt.Errorf("final push: %w", pushErr)
 	}
-	// What the run produced, counted once now that the last commit is in:
-	// the closing rung says "pushed 7 commits to branch x" rather than
-	// repeating the instruction it was given at the start. Counted on the
-	// branch that was just pushed, which is the only history the remote
-	// received — HEAD may be somewhere else entirely by now.
-	if n, err := git.CommitsSince(repo, creds.Branch, baseSHA); err != nil {
-		logging.Warn("count commits for the plan ladder: %v — the rung omits the count", err)
-	} else {
-		commitsPushed.Store(int64(n))
+	// What the run left on the branch, worked out once now that the last
+	// commit is in and then said three times: on the ladder's closing
+	// rung ("pushed 7 commits to branch x" rather than a repeat of the
+	// instruction it started with), in the closing notice, and in the
+	// termination blob. The blob is the new one (#129): the ladder goes
+	// with the pod, and what a consumer of the finished run reads could
+	// not tell a run that changed nothing from one that pushed a fix.
+	//
+	// Counted on the branch that was just pushed, which is the only
+	// history the remote received — HEAD may be somewhere else entirely
+	// by now.
+	term.Push = recordPush(creds.Branch, baseSHA,
+		observePush(repo, creds.Branch, baseSHA, pushOutcome, int(pushesLanded.Load())), red)
+	if term.Push.Reason != "" {
+		logging.Warn("push record: %s — %s", term.Push.Status, term.Push.Reason)
+	}
+	// The rung and the notices both read the record rather than the raw
+	// count and git.Push's outcome, so the three cannot disagree. The
+	// question they share is not "did the remote move just now" but "is
+	// this run's work on the branch at all": a final push that finds the
+	// remote already up to date means yes when the watcher put it there,
+	// and no when nothing of this run ever landed — see recordPush.
+	if term.Push.Commits != nil {
+		commitsPushed.Store(int64(*term.Push.Commits))
 	}
 	emitPlan("completed", "completed", "completed")
+	pushed := term.Push.pushed()
 
 	// 15. Exit. pushed is false when the run produced no commits, so the
 	// notices must not claim work landed on the branch.
@@ -1025,10 +1050,27 @@ func resolveFromHub(cfg *config.Config, hubClient *hub.Client) (*git.Credentials
 		creds.Username = identity.User
 		creds.Token = identity.Password
 		creds.IdentityName = identity.Name
-		if creds.Username == "" {
-			creds.Username = "x-access-token"
+		// An SSH remote authenticates with the identity's key, and its
+		// Password field is that key's passphrase rather than a token.
+		// The username travels in the URL (git@host), so the
+		// "x-access-token" default below — a GitHub HTTP convention —
+		// must not be applied to it.
+		if creds.IsSSH() {
+			creds.PrivateKey = identity.Key
+			creds.KeyPassphrase = identity.Password
+			logging.Ok("git identity: %s (ssh key)", identity.Name)
+		} else {
+			if creds.Username == "" {
+				creds.Username = "x-access-token"
+			}
+			logging.Ok("git identity: %s", identity.Name)
 		}
-		logging.Ok("git identity: %s", identity.Name)
+	} else if creds.IsSSH() {
+		// There is no anonymous SSH: without a key the clone cannot even
+		// start, so say so here rather than letting the transport report
+		// it as "invalid auth method" further down.
+		logging.Err("git identity: none (anonymous) - an SSH remote cannot be " +
+			"cloned without an identity carrying a private key")
 	} else {
 		// The anonymous case logged nothing at all, so a run that was
 		// never going to be able to push looked exactly like a

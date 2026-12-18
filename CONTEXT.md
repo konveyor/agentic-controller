@@ -192,8 +192,9 @@ to runtime-specific configuration (e.g. `GOOSE_MAX_TURNS`,
 for cumulative cost and enforces cost limits via cancel-then-handoff.
 Turn limits are enforced by the runtime natively; the harness
 reserves 15-20% of the turn budget for a handoff prompt when the
-runtime stops. On exit, the harness writes usage data and its own
-verification record to `/dev/termination-log` as opaque JSON; the
+runtime stops. On exit, the harness writes usage data, its own
+verification record and a record of what it pushed (see Push Record)
+to `/dev/termination-log` as opaque JSON; the
 controller copies the blob to `AgentRunStatus.terminationData`
 verbatim and reads exactly three keys of it — `verification.status`,
 which it maps onto the `Verified` condition, `verification.commit`,
@@ -316,6 +317,24 @@ UI to render; `notRun` for a section whose content the harness dropped
 — unreadable is not absent, and `notRun` is the verdict enforcement
 ignores.
 
+**Push Record** — What a run left on the target branch, kept under the
+`push` key of the termination blob (#129): `pushed` (the remote branch
+holds commits this run put there, and the record names its tip),
+`noChanges` (this run added no commits to the branch, so the final push
+sent nothing; commits from an earlier stage or run can still be there) or `failed` (the final push returned an error). It also carries the branch, the
+commit the run started from, and how many commits the run added when
+that could be counted. It is the plan ladder's closing rung kept after
+the pod is gone, and the rung is built from it, so a viewer and a
+consumer of the finished run are told the same thing. It is a record,
+not an outcome: it changes neither the exit code nor `Succeeded`, so a
+run can be `Succeeded=True` and `noChanges`. Whether that should stay a
+success is ADR 0020's open question, and this is the fact it turns on.
+The controller does not read it.
+_Avoid_: reading an absent record as `noChanges` — absent means the
+run ended before its push, or the harness predates the record; reading
+any status but `pushed` as work from this run on the branch; reading
+`noChanges` as an empty branch.
+
 **Interrogation Record** — The committed file an Interrogation
 produces, `.konveyor/interrogation.md`: one block per decision carrying
 the evidence, the options, the recommendation, the decision, and its
@@ -354,7 +373,8 @@ it belongs in the harness.
 **Default** — Curated content the platform ships and installs on enable so
 it is usable and the UI is populated day one: the stage SkillCards and
 SkillCollection, the migration-stage Agents, and the java-ee-to-quarkus
-AgentWorkflow. Lives in `config/defaults/`. Defaults carry no namePrefix,
+AgentWorkflow with its attended variant, which runs an Interrogation
+first. Lives in `config/defaults/`. Defaults carry no namePrefix,
 no namespace, and no Gateway references — they resolve by plain name and
 install Ready without customer-specific credentials, so they are safe to
 apply on every cluster. The push-sync-to-operator workflow copies this

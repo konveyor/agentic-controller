@@ -1,0 +1,6 @@
+kind: bugfix
+description: >
+  Plan verification now runs the command inside a Verification line's Markdown
+  (a leading code span, or a value left with bold from the label) instead of
+  handing the Markdown to the shell, and skips a sentence that ends on the
+  command it names as prose.

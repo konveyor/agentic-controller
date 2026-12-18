@@ -47,11 +47,15 @@ Should find zero results.
 
 ### 6. Final build and test
 
+This is the first point at which the whole project must build. `/opt/skills/javaee-to-quarkus/scripts/check-compile --all` must report no errors (see the build gate in `SKILL.md`); then:
+
 ```bash
 mvn clean compile
 mvn test
 mvn quarkus:dev
 ```
+
+With `mvn quarkus:dev` running, check that the datasource connects, Hibernate/JPA initializes and no config property is missing.
 
 ### 7. Report to user
 

@@ -126,12 +126,12 @@ type GatewayReconciler struct {
 	VerificationImage string
 }
 
-// +kubebuilder:rbac:groups=konveyor.io,resources=gateways,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=konveyor.io,resources=gateways/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=konveyor.io,resources=gateways/finalizers,verbs=update
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=konveyor.io,resources=gateways,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=gateways/status,namespace=system,verbs=get;update;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=gateways/finalizers,namespace=system,verbs=update
+// +kubebuilder:rbac:groups=batch,resources=jobs,namespace=system,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=secrets,namespace=system,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,namespace=system,verbs=get;list;watch
 
 // Reconcile handles Gateway reconciliation.
 //

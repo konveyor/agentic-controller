@@ -19,8 +19,8 @@ import (
 //
 // So the controller provisions the identity where it is needed. Kubernetes
 // forbids granting permissions the granter does not hold, and this controller
-// holds SkillCards cluster-wide, so what it can create here is bounded to what
-// the enumerator already had: SkillCards, in one namespace.
+// holds SkillCards, so what it can create here is bounded to what the
+// enumerator already had: SkillCards, in one namespace.
 //
 // These are deliberately not owned by the collection. Several collections in a
 // namespace share one identity, and garbage collecting it with whichever was
@@ -31,6 +31,7 @@ const (
 
 	labelComponent     = "app.kubernetes.io/component"
 	kindServiceAccount = "ServiceAccount"
+	kindRole           = "Role"
 )
 
 // ensureEnumeratorRBAC makes the enumerator's identity exist in ns.
@@ -85,7 +86,7 @@ func (r *SkillCollectionReconciler) ensureEnumeratorRBAC(ctx context.Context, ns
 			binding.Labels = labels
 			binding.RoleRef = rbacv1.RoleRef{
 				APIGroup: rbacv1.GroupName,
-				Kind:     "Role",
+				Kind:     kindRole,
 				Name:     enumeratorRoleName,
 			}
 			binding.Subjects = []rbacv1.Subject{subject}
@@ -96,7 +97,7 @@ func (r *SkillCollectionReconciler) ensureEnumeratorRBAC(ctx context.Context, ns
 		// binding exists, so name the conflict instead of retrying it. Adding
 		// to the subjects rather than replacing them, for the same reason the
 		// labels are left alone: this object may not be ours.
-		if binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != enumeratorRoleName {
+		if binding.RoleRef.Kind != kindRole || binding.RoleRef.Name != enumeratorRoleName {
 			return fmt.Errorf(
 				"RoleBinding %s/%s already binds %s %q, and roleRef cannot be changed; "+
 					"delete it, or bind %q to Role %q yourself",

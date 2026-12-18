@@ -8,7 +8,11 @@ FROM ${BASE_IMAGE} AS base
 
 USER root
 
-RUN dnf install -y \
+# Refresh base packages first so the JDK/Maven toolchain (and the libraries
+# they pull in, e.g. commons-codec shipped with maven) is current at build
+# time even when the base image tag is stale.
+RUN dnf update -y \
+    && dnf install -y \
     java-21-openjdk-devel \
     maven \
     && dnf clean all
