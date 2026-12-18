@@ -6,6 +6,8 @@
 #   hack/changelog.sh create <name> <kind>        Create a new fragment file
 #   hack/changelog.sh assemble <version>          Assemble fragments into CHANGELOG.md
 #   hack/changelog.sh assemble --draft            Assemble as "Unreleased" (no deletion)
+#   hack/changelog.sh notes <from> [<to>]         Print release notes for the fragments
+#                                                 added between two git refs
 #
 # Requires: yq (https://github.com/mikefarah/yq)
 
@@ -185,8 +187,59 @@ cmd_assemble() {
   fi
 
   # Build the markdown section
+  local section
+  section="## ${heading}
+
+$(render_fragments "${files}")"
+
+  # Add trailing newline
+  section="${section}
+"
+
+  # Prepend to changelog
+  if [ -f "${CHANGELOG_FILE}" ]; then
+    # Find the first ## heading and insert before it
+    if grep -qn '^## ' "${CHANGELOG_FILE}"; then
+      local line_num
+      line_num=$(grep -n '^## ' "${CHANGELOG_FILE}" | head -1 | cut -d: -f1)
+      local tmpfile
+      tmpfile=$(mktemp)
+      head -n $((line_num - 1)) "${CHANGELOG_FILE}" > "${tmpfile}"
+      printf '\n%s\n' "${section}" >> "${tmpfile}"
+      tail -n +"${line_num}" "${CHANGELOG_FILE}" >> "${tmpfile}"
+      mv "${tmpfile}" "${CHANGELOG_FILE}"
+    else
+      # No existing sections -- append
+      printf '%s\n\n%s\n' "$(cat "${CHANGELOG_FILE}")" "${section}" > "${CHANGELOG_FILE}"
+    fi
+  else
+    printf '# Changelog\n\n%s\n' "${section}" > "${CHANGELOG_FILE}"
+  fi
+
+  # Delete consumed fragments
+  if [ "${draft}" = "false" ]; then
+    while IFS= read -r file; do
+      [ -z "${file}" ] && continue
+      rm -f "${file}"
+    done <<< "${files}"
+  fi
+
+  local mode="${version}"
+  if [ "${draft}" = "true" ]; then
+    mode="draft"
+  fi
+
+  local count
+  count=$(echo "${files}" | grep -c .)
+  echo ""
+  echo "Assembled ${count} fragment(s) (${mode}) -> ${CHANGELOG_FILE}"
+}
+
+# Print a "### <kind>" section per kind for the given fragment files, in
+# VALID_KINDS order, so breaking changes come first.
+render_fragments() {
+  local files="$1"
   local section=""
-  section="## ${heading}"
 
   for kind in ${VALID_KINDS}; do
     local kind_items=""
@@ -235,47 +288,38 @@ ${kind_items}"
     fi
   done
 
-  # Add trailing newline
-  section="${section}
-"
+  printf '%s\n' "${section#$'\n\n'}"
+}
 
-  # Prepend to changelog
-  if [ -f "${CHANGELOG_FILE}" ]; then
-    # Find the first ## heading and insert before it
-    if grep -qn '^## ' "${CHANGELOG_FILE}"; then
-      local line_num
-      line_num=$(grep -n '^## ' "${CHANGELOG_FILE}" | head -1 | cut -d: -f1)
-      local tmpfile
-      tmpfile=$(mktemp)
-      head -n $((line_num - 1)) "${CHANGELOG_FILE}" > "${tmpfile}"
-      printf '\n%s\n' "${section}" >> "${tmpfile}"
-      tail -n +"${line_num}" "${CHANGELOG_FILE}" >> "${tmpfile}"
-      mv "${tmpfile}" "${CHANGELOG_FILE}"
-    else
-      # No existing sections -- append
-      printf '%s\n\n%s\n' "$(cat "${CHANGELOG_FILE}")" "${section}" > "${CHANGELOG_FILE}"
-    fi
-  else
-    printf '# Changelog\n\n%s\n' "${section}" > "${CHANGELOG_FILE}"
+# Release notes are generated from PR titles, which drop everything a fragment
+# says beyond the title: upgrade steps for a breaking change, for one. Fragments
+# are never assembled on release branches, so changes/unreleased/ holds every
+# fragment ever written; the ones added between two tags are that release's.
+cmd_notes() {
+  local from="${1:-}"
+  local to="${2:-HEAD}"
+
+  if [ -z "${from}" ]; then
+    echo "Usage: hack/changelog.sh notes <from> [<to>]" >&2
+    exit 1
   fi
 
-  # Delete consumed fragments
-  if [ "${draft}" = "false" ]; then
-    while IFS= read -r file; do
-      [ -z "${file}" ] && continue
-      rm -f "${file}"
-    done <<< "${files}"
+  local paths
+  paths=$(git -C "${REPO_ROOT}" diff --name-only --diff-filter=A "${from}" "${to}" -- \
+    'changes/unreleased/*.yaml' 'changes/unreleased/*.yml')
+  if [ -z "${paths}" ]; then
+    return
   fi
 
-  local mode="${version}"
-  if [ "${draft}" = "true" ]; then
-    mode="draft"
-  fi
+  # Read each fragment as it is at <to>, not as it is in the working tree.
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf "${tmpdir}"' RETURN
+  while IFS= read -r path; do
+    git -C "${REPO_ROOT}" show "${to}:${path}" > "${tmpdir}/$(basename "${path}")"
+  done <<< "${paths}"
 
-  local count
-  count=$(echo "${files}" | grep -c .)
-  echo ""
-  echo "Assembled ${count} fragment(s) (${mode}) -> ${CHANGELOG_FILE}"
+  render_fragments "$(list_fragments "${tmpdir}")"
 }
 
 # --- Dispatch ---
@@ -287,6 +331,7 @@ case "${cmd}" in
   validate) cmd_validate ;;
   create)   cmd_create "$@" ;;
   assemble) cmd_assemble "$@" ;;
+  notes)    cmd_notes "$@" ;;
   *)
     echo "Usage: hack/changelog.sh <command>"
     echo ""
@@ -295,6 +340,7 @@ case "${cmd}" in
     echo "  create <name> <kind>        Create a new fragment file"
     echo "  assemble <version>          Assemble fragments into CHANGELOG.md"
     echo "  assemble --draft            Assemble as 'Unreleased' without deleting fragments"
+    echo "  notes <from> [<to>]         Print release notes for fragments added between two refs"
     echo ""
     echo "Valid kinds: ${VALID_KINDS}"
     ;;
