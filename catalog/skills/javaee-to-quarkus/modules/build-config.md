@@ -78,7 +78,7 @@ Key examples:
 | App uses | Quarkus extension |
 |---|---|
 | CDI / EJB | `quarkus-arc` (always include) |
-| JAX-RS + JSON | `quarkus-rest-jackson` |
+| JAX-RS + JSON | `quarkus-resteasy-reactive-jackson` |
 | JPA / Hibernate | `quarkus-hibernate-orm` |
 | PostgreSQL | `quarkus-jdbc-postgresql` |
 | H2 (dev/test) | `quarkus-jdbc-h2` |
@@ -94,7 +94,10 @@ Do NOT add extensions speculatively — only add what the source code needs.
 
 ## Build gate
 
-Run `mvn compile`. Common issues:
+Before you commit, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` (see the build gate in `SKILL.md`). This phase passes when every dependency resolves. The Java sources still use Java EE APIs, so they will not compile until later phases migrate them: that is expected, and not this phase's to fix. Do not add Java EE API dependencies back to make them compile.
+
+Common issues:
 - Missing Quarkus extensions for dependencies the app uses
+- An artifact or version that does not exist (check-compile lists it as unresolved): use the one in `references/dependency-map.md`
 - Version conflicts between old Java EE JARs and Quarkus-managed dependencies
 - `maven-war-plugin` left in pom.xml after packaging change
