@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -221,5 +222,100 @@ func TestReconcileAdoptsExistingStageAfterStatusLoss(t *testing.T) {
 	}
 	if len(children.Items) != 1 {
 		t.Fatalf("got %d AgentRuns after reconciliation, want exactly one", len(children.Items))
+	}
+}
+
+// TestReconcileKeepsStagePendingWhileChildPhaseUnset covers the reconcile
+// after a stage's AgentRun is recorded: the child can be observed before its
+// own controller has set status.phase. The stage must stay Pending rather
+// than mirror the empty phase, which the CRD enum on
+// status.stages[].phase rejects (#239).
+func TestReconcileKeepsStagePendingWhileChildPhaseUnset(t *testing.T) {
+	scheme := workflowRunTestScheme(t)
+	childName := stageAgentRunName(idempotencyWorkflowRunName, stageAName)
+	startTime := metav1.Now()
+	parent := &konveyoriov1alpha1.AgentWorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      idempotencyWorkflowRunName,
+			Namespace: testNamespace,
+			UID:       types.UID("workflow-run-uid"),
+		},
+		Spec: konveyoriov1alpha1.AgentWorkflowRunSpec{
+			WorkflowRef: scopeWorkflow,
+		},
+		Status: konveyoriov1alpha1.AgentWorkflowRunStatus{
+			Phase:        konveyoriov1alpha1.AgentRunPhaseRunning,
+			StartTime:    &startTime,
+			CurrentStage: stageAName,
+			Stages: []konveyoriov1alpha1.AgentWorkflowRunStageStatus{{
+				Name:         stageAName,
+				Phase:        konveyoriov1alpha1.AgentRunPhasePending,
+				AgentRunName: childName,
+				AgentRef:     scopeAgent,
+			}},
+		},
+	}
+	workflow := &konveyoriov1alpha1.AgentWorkflow{
+		ObjectMeta: metav1.ObjectMeta{Name: scopeWorkflow, Namespace: parent.Namespace},
+		Spec: konveyoriov1alpha1.AgentWorkflowSpec{
+			Stages: []konveyoriov1alpha1.AgentWorkflowStage{{
+				Name:     stageAName,
+				AgentRef: scopeAgent,
+			}},
+		},
+	}
+	meta.SetStatusCondition(&workflow.Status.Conditions, metav1.Condition{
+		Type:   ConditionTypeReady,
+		Status: metav1.ConditionTrue,
+		Reason: reasonSucceeded,
+	})
+	controller := true
+	child := &konveyoriov1alpha1.AgentRun{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      childName,
+			Namespace: parent.Namespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion:         konveyoriov1alpha1.GroupVersion.String(),
+				Kind:               agentWorkflowRunKind,
+				Name:               parent.Name,
+				UID:                parent.UID,
+				Controller:         &controller,
+				BlockOwnerDeletion: &controller,
+			}},
+		},
+		Spec: konveyoriov1alpha1.AgentRunSpec{AgentRef: scopeAgent},
+		// Status left empty: the AgentRun controller has not reconciled it yet.
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(parent).
+		WithObjects(parent, workflow, child).
+		Build()
+	r := &AgentWorkflowRunReconciler{Client: c, Scheme: scheme}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: parent.Name, Namespace: parent.Namespace},
+	})
+	if err != nil {
+		t.Fatalf("Reconcile returned error: %v", err)
+	}
+
+	var fetched konveyoriov1alpha1.AgentWorkflowRun
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(parent), &fetched); err != nil {
+		t.Fatalf("fetch workflow run: %v", err)
+	}
+	// The "Stage <name> is <phase>" message is written only after the
+	// mirror step, so it shows the reconcile read the child's status rather
+	// than returning early on another path.
+	ready := meta.FindStatusCondition(fetched.Status.Conditions, ConditionTypeReady)
+	if ready == nil || !strings.HasPrefix(ready.Message, fmt.Sprintf("Stage %q is", stageAName)) {
+		t.Fatalf("Ready condition = %+v, want the still-running message for stage %q", ready, stageAName)
+	}
+	if len(fetched.Status.Stages) != 1 {
+		t.Fatalf("got %d stage statuses, want one", len(fetched.Status.Stages))
+	}
+	if got := fetched.Status.Stages[0].Phase; got != konveyoriov1alpha1.AgentRunPhasePending {
+		t.Errorf("stage phase = %q, want Pending while the child's phase is unset", got)
 	}
 }
