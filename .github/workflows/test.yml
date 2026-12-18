@@ -109,13 +109,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install test dependency
+      - name: Install test dependencies
         run: |
           python3 -m venv "${RUNNER_TEMP}/operator-sync-tests"
-          "${RUNNER_TEMP}/operator-sync-tests/bin/pip" install PyYAML
+          "${RUNNER_TEMP}/operator-sync-tests/bin/pip" install Jinja2 PyYAML
 
-      - name: Test sync branch preservation
-        run: '"${RUNNER_TEMP}/operator-sync-tests/bin/python" -m unittest discover -s hack/tests -p test_operator_sync.py -v'
+      - name: Test operator sync and templates
+        run: '"${RUNNER_TEMP}/operator-sync-tests/bin/python" -m unittest discover -s hack/tests -v'
 
   tests:
     if: ${{ always() }}
