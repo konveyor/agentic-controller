@@ -1,0 +1,284 @@
+Bound what YAML aliases can expand to, not just how many are followed.
+
+serde_yaml 0.9.34 limits the number of alias jumps, but each jump can re-read
+a large sequence, mapping or string, so a document of a few KB can make the
+parser allocate hundreds of MB. Count every event and every byte of scalar and
+tag text each time it is read, and fail with "repetition limit exceeded" once
+either passes 100 times what the document itself contains.
+
+serde_yaml is archived, so there is no release to upgrade to. The event limit
+follows https://github.com/acatton/serde-yaml-ng/pull/37; the byte limit, which
+covers aliases to long strings, is added here.
+
+Drop this when goose stops depending on serde_yaml or a fixed release exists.
+
+diff --git a/src/de.rs b/src/de.rs
+--- a/src/de.rs
++++ b/src/de.rs
+@@ -99,7 +99,7 @@ impl<'de> Deserializer<'de> {
+         f: impl for<'document> FnOnce(&mut DeserializerFromEvents<'de, 'document>) -> Result<T>,
+     ) -> Result<T> {
+         let mut pos = 0;
+-        let mut jumpcount = 0;
++        let mut visited = Visited::default();
+ 
+         match self.progress {
+             Progress::Iterable(_) => return Err(error::new(ErrorImpl::MoreThanOneDocument)),
+@@ -107,7 +107,7 @@ impl<'de> Deserializer<'de> {
+                 let t = f(&mut DeserializerFromEvents {
+                     document: &document,
+                     pos: &mut pos,
+-                    jumpcount: &mut jumpcount,
++                    visited: &mut visited,
+                     path: Path::Root,
+                     remaining_depth: 128,
+                     current_enum: None,
+@@ -128,7 +128,7 @@ impl<'de> Deserializer<'de> {
+         let t = f(&mut DeserializerFromEvents {
+             document: &document,
+             pos: &mut pos,
+-            jumpcount: &mut jumpcount,
++            visited: &mut visited,
+             path: Path::Root,
+             remaining_depth: 128,
+             current_enum: None,
+@@ -429,10 +429,33 @@ pub(crate) enum Event<'de> {
+     Void,
+ }
+ 
++impl Event<'_> {
++    /// Length of the scalar value and tag, which are copied on every visit.
++    pub(crate) fn text_len(&self) -> usize {
++        let (value, tag) = match self {
++            Event::Scalar(scalar) => (scalar.value.len(), &scalar.tag),
++            Event::SequenceStart(sequence) => (0, &sequence.tag),
++            Event::MappingStart(mapping) => (0, &mapping.tag),
++            Event::Alias(_) | Event::SequenceEnd | Event::MappingEnd | Event::Void => return 0,
++        };
++        value + tag.as_ref().map_or(0, |tag| tag.len())
++    }
++}
++
++/// How much of the document has been consumed so far, counting everything
++/// re-read through an alias each time it is read. Bounding this (rather than
++/// the number of alias jumps) keeps aliases to a large sequence, mapping or
++/// scalar from expanding without limit.
++#[derive(Default)]
++struct Visited {
++    events: usize,
++    bytes: usize,
++}
++
+ struct DeserializerFromEvents<'de, 'document> {
+     document: &'document Document<'de>,
+     pos: &'document mut usize,
+-    jumpcount: &'document mut usize,
++    visited: &'document mut Visited,
+     path: Path<'document>,
+     remaining_depth: u8,
+     current_enum: Option<CurrentEnum<'document>>,
+@@ -464,28 +487,30 @@ impl<'de, 'document> DeserializerFromEvents<'de, 'document> {
+     }
+ 
+     fn next_event_mark(&mut self) -> Result<(&'document Event<'de>, Mark)> {
+-        self.peek_event_mark().map(|(event, mark)| {
+-            *self.pos += 1;
+-            self.current_enum = None;
+-            (event, mark)
+-        })
++        let (event, mark) = self.peek_event_mark()?;
++        self.visited.events += 1;
++        self.visited.bytes = self.visited.bytes.saturating_add(event.text_len());
++        if self.visited.events > self.document.events.len().saturating_mul(100)
++            || self.visited.bytes > self.document.weight().saturating_mul(100)
++        {
++            return Err(error::new(ErrorImpl::RepetitionLimitExceeded));
++        }
++        *self.pos += 1;
++        self.current_enum = None;
++        Ok((event, mark))
+     }
+ 
+     fn jump<'anchor>(
+         &'anchor mut self,
+         pos: &'anchor mut usize,
+     ) -> Result<DeserializerFromEvents<'de, 'anchor>> {
+-        *self.jumpcount += 1;
+-        if *self.jumpcount > self.document.events.len() * 100 {
+-            return Err(error::new(ErrorImpl::RepetitionLimitExceeded));
+-        }
+         match self.document.aliases.get(pos) {
+             Some(found) => {
+                 *pos = *found;
+                 Ok(DeserializerFromEvents {
+                     document: self.document,
+                     pos,
+-                    jumpcount: self.jumpcount,
++                    visited: self.visited,
+                     path: Path::Alias { parent: &self.path },
+                     remaining_depth: self.remaining_depth,
+                     current_enum: None,
+@@ -667,7 +692,7 @@ impl<'de, 'document, 'seq> de::SeqAccess<'de> for SeqAccess<'de, 'document, 'seq
+                 let mut element_de = DeserializerFromEvents {
+                     document: self.de.document,
+                     pos: self.de.pos,
+-                    jumpcount: self.de.jumpcount,
++                    visited: self.de.visited,
+                     path: Path::Seq {
+                         parent: &self.de.path,
+                         index: self.len,
+@@ -721,7 +746,7 @@ impl<'de, 'document, 'map> de::MapAccess<'de> for MapAccess<'de, 'document, 'map
+         let mut value_de = DeserializerFromEvents {
+             document: self.de.document,
+             pos: self.de.pos,
+-            jumpcount: self.de.jumpcount,
++            visited: self.de.visited,
+             path: if let Some(key) = self.key.and_then(|key| str::from_utf8(key).ok()) {
+                 Path::Map {
+                     parent: &self.de.path,
+@@ -758,7 +783,7 @@ impl<'de, 'document, 'variant> de::EnumAccess<'de> for EnumAccess<'de, 'document
+         let visitor = DeserializerFromEvents {
+             document: self.de.document,
+             pos: self.de.pos,
+-            jumpcount: self.de.jumpcount,
++            visited: self.de.visited,
+             path: self.de.path,
+             remaining_depth: self.de.remaining_depth,
+             current_enum: Some(CurrentEnum {
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -117,6 +117,8 @@
+ 
+ #![doc(html_root_url = "https://docs.rs/serde_yaml/0.9.34+deprecated")]
+ #![deny(missing_docs, unsafe_op_in_unsafe_fn)]
++// Newer than this crate. Cargo hides it for registry crates but not path ones.
++#![allow(unknown_lints, dangerous_implicit_autorefs)]
+ // Suppressed clippy_pedantic lints
+ #![allow(
+     // buggy
+diff --git a/src/loader.rs b/src/loader.rs
+--- a/src/loader.rs
++++ b/src/loader.rs
+@@ -13,11 +13,21 @@ pub(crate) struct Loader<'input> {
+ 
+ pub(crate) struct Document<'input> {
+     pub events: Vec<(Event<'input>, Mark)>,
++    /// Total length of the scalar values and tags in events.
++    pub text_len: usize,
+     pub error: Option<Arc<ErrorImpl>>,
+     /// Map from alias id to index in events.
+     pub aliases: BTreeMap<usize, usize>,
+ }
+ 
++impl Document<'_> {
++    /// Text plus events, so that reusing a short scalar many times is allowed
++    /// even when the document has little text of its own.
++    pub fn weight(&self) -> usize {
++        self.text_len.saturating_add(self.events.len())
++    }
++}
++
+ impl<'input> Loader<'input> {
+     pub fn new(progress: Progress<'input>) -> Result<Self> {
+         let input = match progress {
+@@ -52,6 +62,7 @@ impl<'input> Loader<'input> {
+         let mut anchors = BTreeMap::new();
+         let mut document = Document {
+             events: Vec::new(),
++            text_len: 0,
+             error: None,
+             aliases: BTreeMap::new(),
+         };
+@@ -113,6 +124,7 @@ impl<'input> Loader<'input> {
+                 }
+                 YamlEvent::MappingEnd => Event::MappingEnd,
+             };
++            document.text_len += event.text_len();
+             document.events.push((event, mark));
+         }
+     }
+diff --git a/tests/test_error.rs b/tests/test_error.rs
+--- a/tests/test_error.rs
++++ b/tests/test_error.rs
+@@ -464,6 +464,80 @@ fn test_billion_laughs() {
+     test_error::<BTreeMap<String, X>>(yaml, expected);
+ }
+ 
++#[cfg(not(miri))]
++fn flat_alias_fanout_yaml(k: usize) -> String {
++    let mut yaml = String::from("a: &a [");
++    for i in 0..k {
++        if i > 0 {
++            yaml.push(',');
++        }
++        yaml.push('0');
++    }
++    yaml.push_str("]\nb: [");
++    for i in 0..k {
++        if i > 0 {
++            yaml.push(',');
++        }
++        yaml.push_str("*a");
++    }
++    yaml.push_str("]\n");
++    yaml
++}
++
++#[cfg(not(miri))]
++#[test]
++fn test_flat_alias_fanout() {
++    // A flat fan-out of aliases to one large anchor must charge the
++    // repetition limit for every expanded node, not once per alias.
++    let yaml = flat_alias_fanout_yaml(500);
++    let expected = "repetition limit exceeded";
++    test_error::<BTreeMap<String, Value>>(&yaml, expected);
++}
++
++#[cfg(not(miri))]
++#[test]
++fn test_flat_alias_fanout_within_limit() {
++    let yaml = flat_alias_fanout_yaml(20);
++    let map: BTreeMap<String, Value> = serde_yaml::from_str(&yaml).unwrap();
++    assert_eq!(map["a"].as_sequence().unwrap().len(), 20);
++    assert_eq!(map["b"].as_sequence().unwrap().len(), 20);
++    assert_eq!(map["b"][0], map["a"]);
++}
++
++#[cfg(not(miri))]
++#[test]
++fn test_long_scalar_alias_fanout() {
++    // Each alias is a single event, so this is only caught by counting text.
++    let yaml = format!("a: &a {}\nb: [{}]\n", "x".repeat(5000), vec!["*a"; 500].join(","));
++    let expected = "repetition limit exceeded";
++    test_error::<BTreeMap<String, Value>>(&yaml, expected);
++}
++
++#[cfg(not(miri))]
++#[test]
++fn test_long_tag_alias_fanout() {
++    let yaml = format!("a: &a !{} 0\nb: [{}]\n", "x".repeat(5000), vec!["*a"; 500].join(","));
++    let expected = "repetition limit exceeded";
++    test_error::<BTreeMap<String, Value>>(&yaml, expected);
++}
++
++#[cfg(not(miri))]
++#[test]
++fn test_scalar_alias_fanout_within_limit() {
++    let yaml = format!("a: &a {}\nb: [{}]\n", "x".repeat(5000), vec!["*a"; 50].join(","));
++    let map: BTreeMap<String, Value> = serde_yaml::from_str(&yaml).unwrap();
++    assert_eq!(map["b"].as_sequence().unwrap().len(), 50);
++    assert_eq!(map["b"][49], map["a"]);
++}
++
++#[cfg(not(miri))]
++#[test]
++fn test_short_scalar_many_aliases() {
++    let yaml = format!("a: &a true\nb: [{}]\n", vec!["*a"; 5000].join(","));
++    let map: BTreeMap<String, Value> = serde_yaml::from_str(&yaml).unwrap();
++    assert_eq!(map["b"].as_sequence().unwrap().len(), 5000);
++}
++
+ #[test]
+ fn test_duplicate_keys() {
+     let yaml = indoc! {"

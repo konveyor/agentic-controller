@@ -1,0 +1,5 @@
+kind: bugfix
+description: >
+  Build goose against a patched serde_yaml that limits how far YAML aliases can
+  expand, so a small crafted YAML file can no longer make the agent use
+  hundreds of MB of memory (CVE-2026-155448).
