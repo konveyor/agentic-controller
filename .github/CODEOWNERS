@@ -1,0 +1,4 @@
+# Agentic skill and shipped-prompt content - the prompts the agents
+# execute. Changes need review from an owner; see PROMPT_GOVERNANCE.md.
+/catalog/           @djzager @fabianvf @ibolton336 @hhpatel14
+/config/defaults/   @djzager @fabianvf @ibolton336 @hhpatel14
