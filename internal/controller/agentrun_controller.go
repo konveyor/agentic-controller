@@ -1930,8 +1930,9 @@ func recordsTermination(pod *corev1.Pod) bool {
 }
 
 // lastNonEmptyLine returns the last line of s that has text on it, trimmed.
-// The loader's message is a log tail, so its closing "sources: ..." line can
-// follow the line that says what went wrong.
+// The loader's message is a log tail. The loader prints its "sources: ..."
+// line first and, when assembly fails, the reason last ("skill assembly
+// failed: ..."), so the last line is the one that says what went wrong.
 func lastNonEmptyLine(s string) string {
 	lines := strings.Split(s, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {

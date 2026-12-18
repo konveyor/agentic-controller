@@ -618,11 +618,12 @@ func TestInitFailureMessageIgnoresCleanAndAgentOutcomes(t *testing.T) {
 	}
 }
 
-// The loader's termination message is a log tail, so the line that closes it
-// is the one reported, and trailing blank lines do not hide it.
+// The loader's termination message is a log tail: it logs its "sources: ..."
+// line first and the failure reason last, so the last line is the one
+// reported, and trailing blank lines do not hide it.
 func TestInitFailureMessageUsesLastNonEmptyLine(t *testing.T) {
-	pod := initFailedPod("p", 1, "Error", "fetching skill foo\nclone failed: auth\nsources: a, b\n\n")
-	want := fmt.Sprintf("init container %q failed with exit code 1: sources: a, b", skillLoaderContainerName)
+	pod := initFailedPod("p", 1, "Error", "sources: 2 declared under /opt/skills-src, destination: /opt/skills\nskill assembly failed: clone failed: auth\n\n")
+	want := fmt.Sprintf("init container %q failed with exit code 1: skill assembly failed: clone failed: auth", skillLoaderContainerName)
 	if got := initFailureMessage(pod); got != want {
 		t.Errorf("initFailureMessage() = %q, want %q", got, want)
 	}
