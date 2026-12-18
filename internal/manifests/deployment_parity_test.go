@@ -208,9 +208,9 @@ func mustYAML(t *testing.T, v any) string {
 // TestVerificationImageEnvDeclared pins the shipped default for the Gateway
 // verification image: the manager declares VERIFICATION_IMAGE so it can be
 // patched or `kubectl set env`-ed without a rebuild, and ships it empty so the
-// controller falls back to DefaultVerificationImage. Giving it a value here
-// would change the image every install runs, which is a release decision, not
-// a manifest tidy-up.
+// controller runs the Job on its own image (SKILL_LOADER_IMAGE). A value here
+// would pin every install to one image whatever controller it runs, which is
+// how release installs ended up verifying with main's :latest.
 func TestVerificationImageEnvDeclared(t *testing.T) {
 	c := managerContainer(t, managerManifest, false)
 	for _, env := range c.Env {
@@ -219,7 +219,7 @@ func TestVerificationImageEnvDeclared(t *testing.T) {
 		}
 		if env.Value != "" {
 			t.Errorf("%s sets VERIFICATION_IMAGE=%q; it must ship empty so the "+
-				"controller keeps its built-in default", managerManifest, env.Value)
+				"controller runs the Job on its own image", managerManifest, env.Value)
 		}
 		if env.ValueFrom != nil {
 			t.Errorf("%s sets VERIFICATION_IMAGE from a reference; a plain "+

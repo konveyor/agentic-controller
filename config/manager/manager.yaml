@@ -79,12 +79,10 @@ spec:
           # image above and the two must be kept in step.
           - name: SKILL_LOADER_IMAGE
             value: controller:latest
-          # The Gateway verification Job runs the agent image, a different
-          # image from the manager's own, so nothing can derive it the way
-          # SKILL_LOADER_IMAGE tracks the manager above. Empty keeps the
-          # built-in default (quay.io/konveyor/agentic-controller-agent:latest).
-          # Set it to reach a mirror, a private registry, or a locally built
-          # arm64 agent image.
+          # The Gateway verification Job. Empty runs SKILL_LOADER_IMAGE, the
+          # manager's own image, which has the sh, curl and grep the probe
+          # needs, so the Job follows the manager's tag and registry. Set it
+          # only to run the probe from a different image.
           - name: VERIFICATION_IMAGE
             value: ""
           # The one namespace the controller serves, matching the namespaced

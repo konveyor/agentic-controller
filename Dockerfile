@@ -41,6 +41,8 @@ RUN CGO_ENABLED=1 GOEXPERIMENT=strictfipsruntime GOOS=${TARGETOS:-linux} GOARCH=
 
 # UBI-minimal (not distroless/static) because the FIPS binaries are dynamically
 # linked and load libcrypto/libssl at runtime; a static-only base has no OpenSSL.
+# The base also brings sh, curl and grep, which the Gateway verification Job
+# runs from this image: a base without them breaks Gateway verification.
 FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
 RUN microdnf install -y openssl-libs ca-certificates && microdnf clean all
 WORKDIR /

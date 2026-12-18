@@ -52,12 +52,6 @@ const (
 	// verificationJobPrefix is the prefix for verification Job names.
 	verificationJobPrefix = "gw-verify-"
 
-	// DefaultVerificationImage is the default image used for Gateway
-	// verification when no override is configured. In production, the
-	// controller should use the agentic-controller-agent image from
-	// this repository.
-	DefaultVerificationImage = "quay.io/konveyor/agentic-controller-agent:latest"
-
 	// verificationHTTPCodePattern requires a 2xx status from the probe.
 	verificationHTTPCodePattern = "^2"
 
@@ -121,8 +115,12 @@ type GatewayReconciler struct {
 	// SetupWithManager.
 	apiReader client.Reader
 
-	// VerificationImage overrides the container image used for
-	// connectivity verification Jobs. Defaults to DefaultVerificationImage.
+	// VerificationImage runs the connectivity verification Job, which needs
+	// only sh, curl and grep. cmd/main.go sets it to the controller's own
+	// image (SKILL_LOADER_IMAGE) unless VERIFICATION_IMAGE overrides it, so an
+	// install verifies with an image it already ships, tags and mirrors. There
+	// is no default: a hard-coded tag here would be the same image on every
+	// release branch.
 	VerificationImage string
 }
 
@@ -470,7 +468,7 @@ func (r *GatewayReconciler) deleteVerificationJobs(
 }
 
 // createVerificationJob creates a Job that verifies connectivity to the
-// gateway endpoint using the agent base image.
+// gateway endpoint using VerificationImage.
 func (r *GatewayReconciler) createVerificationJob(
 	ctx context.Context,
 	gateway *konveyoriov1alpha1.Gateway,
@@ -478,11 +476,13 @@ func (r *GatewayReconciler) createVerificationJob(
 ) error {
 	image := r.VerificationImage
 	if image == "" {
-		image = DefaultVerificationImage
+		return fmt.Errorf("no verification image configured: set SKILL_LOADER_IMAGE " +
+			"(or VERIFICATION_IMAGE) on the controller to an image with sh, curl and grep")
 	}
 
-	// The verification Job runs a simple curl against the endpoint.
-	// The agent base image includes curl. Only 2xx counts as success so
+	// The verification Job runs a simple curl against the endpoint, so the
+	// image needs sh, curl and grep; the controller's UBI minimal image has
+	// all three. Only 2xx counts as success so
 	// 401/403 (invalid or missing API key) fail verification instead of
 	// marking ConnectionVerified. Keyless credentialRef (empty key,
 	// e.g. AWS SigV4) omits the auth header entirely - an empty

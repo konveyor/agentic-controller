@@ -55,8 +55,6 @@ make docker-build IMG="${IMG}" CONTAINER_TOOL="${CONTAINER_TOOL}"
 
 echo "Building controller-agent image: ${CONTROLLER_AGENT_IMG}"
 make controller-agent-build CONTROLLER_AGENT_IMG="${CONTROLLER_AGENT_IMG}" CONTAINER_TOOL="${CONTAINER_TOOL}"
-# Also tag as :latest for the Gateway verification Job default.
-${CONTAINER_TOOL} tag "${CONTROLLER_AGENT_IMG}" "quay.io/konveyor/agentic-controller-agent:latest"
 
 echo "Building E2E agent stub image: ${E2E_AGENT_STUB_IMG}"
 ${CONTAINER_TOOL} build \
@@ -67,12 +65,10 @@ ${CONTAINER_TOOL} build \
 
 echo ""
 echo "=== Loading images into cluster '$(cluster_name)' ==="
-# The :latest alias was tagged with the build above, before either path loads
-# anything, so both put the same set of refs on the node.
+# The Gateway verification Job runs ${IMG}, the controller's own image, so it
+# needs nothing loaded beyond these.
 cluster_load_images "${IMG}"
-cluster_load_images "${CONTROLLER_AGENT_IMG}" \
-    "quay.io/konveyor/agentic-controller-agent:latest" \
-    "${E2E_AGENT_STUB_IMG}"
+cluster_load_images "${CONTROLLER_AGENT_IMG}" "${E2E_AGENT_STUB_IMG}"
 
 echo ""
 echo "=== Building and loading skill images ==="
