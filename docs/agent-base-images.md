@@ -216,6 +216,7 @@ credential isolation, exit codes, and workflow-stage details.
 | `KONVEYOR_LLM_PROVIDER` | Provider name, such as `anthropic` or `openai` |
 | `KONVEYOR_LLM_ENDPOINT` | Optional custom provider endpoint |
 | `KONVEYOR_LLM_API_KEY` | Optional provider API key; provider-specific credentials may instead come from a Gateway Secret |
+| `KONVEYOR_GATEWAY_TIER` | The Gateway's `spec.model.tier` (such as `efficient` or `premium`); set only when the Gateway declares one |
 | `KONVEYOR_PROMPT` | Agent-level standing instructions |
 | `KONVEYOR_WORKFLOW_GUIDE` | Workflow-level context |
 | `KONVEYOR_INSTRUCTIONS` | Stage-specific instructions |
