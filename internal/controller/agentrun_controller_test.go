@@ -52,6 +52,12 @@ func makeReadyGatewayKeyless(gwName, secretName string) func() {
 }
 
 func makeReadyGatewayWithCred(gwName, secretName string, stringData map[string]string, key string) func() {
+	return makeReadyGatewayWithTier(gwName, secretName, stringData, key, "")
+}
+
+// makeReadyGatewayWithTier is makeReadyGatewayWithCred for a Gateway that
+// declares a model tier.
+func makeReadyGatewayWithTier(gwName, secretName string, stringData map[string]string, key, tier string) func() {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: testNamespace},
 		StringData: stringData,
@@ -64,7 +70,7 @@ func makeReadyGatewayWithCred(gwName, secretName string, stringData map[string]s
 			Provider:      testProviderType,
 			Endpoint:      testEndpoint,
 			CredentialRef: konveyoriov1alpha1.GatewayCredentialRef{SecretName: secretName, Key: key},
-			Model:         konveyoriov1alpha1.GatewayModel{Name: testLLMModelName, ContextWindow: 100000},
+			Model:         konveyoriov1alpha1.GatewayModel{Name: testLLMModelName, ContextWindow: 100000, Tier: tier},
 		},
 	}
 	ExpectWithOffset(2, k8sClient.Create(ctx, gateway)).To(Succeed())
@@ -658,6 +664,11 @@ var _ = Describe("AgentRun Controller", func() {
 			Expect(apiKey.ValueFrom.SecretKeyRef.Name).To(Equal(secretName))
 			Expect(apiKey.ValueFrom.SecretKeyRef.Key).To(Equal(testSecretKey))
 
+			By("verifying a Gateway without a tier sets no KONVEYOR_GATEWAY_TIER")
+			for _, e := range container.Env {
+				Expect(e.Name).NotTo(Equal("KONVEYOR_GATEWAY_TIER"))
+			}
+
 			Expect(k8sClient.Delete(ctx, run)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, agent)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, skill)).To(Succeed())
@@ -673,7 +684,8 @@ var _ = Describe("AgentRun Controller", func() {
 		)
 
 		It("should accept the run's gateway unconstrained and create a Sandbox", func() {
-			cleanup := makeReadyGateway(gwName, secretName)
+			cleanup := makeReadyGatewayWithTier(gwName, secretName,
+				map[string]string{testSecretKey: "test-value"}, testSecretKey, "efficient")
 			defer cleanup()
 
 			By("creating an Agent with no gateways")
@@ -702,6 +714,16 @@ var _ = Describe("AgentRun Controller", func() {
 				g.Expect(k8sClient.Get(ctx, runKey, &fetched)).To(Succeed())
 				g.Expect(fetched.Status.SandboxName).NotTo(BeEmpty())
 			}, timeout, interval).Should(Succeed())
+
+			By("verifying the Gateway's model tier reaches the agent container")
+			var fetched konveyoriov1alpha1.AgentRun
+			Expect(k8sClient.Get(ctx, runKey, &fetched)).To(Succeed())
+			var sandbox sandboxv1beta1.Sandbox
+			Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name: fetched.Status.SandboxName, Namespace: testNamespace,
+			}, &sandbox)).To(Succeed())
+			Expect(sandbox.Spec.PodTemplate.Spec.Containers[0].Env).To(ContainElement(
+				corev1.EnvVar{Name: "KONVEYOR_GATEWAY_TIER", Value: "efficient"}))
 
 			Expect(k8sClient.Delete(ctx, run)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, agent)).To(Succeed())

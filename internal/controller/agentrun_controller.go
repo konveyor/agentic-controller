@@ -209,13 +209,15 @@ type AgentRunReconciler struct {
 	apiReader client.Reader
 }
 
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/finalizers,verbs=update
-// +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;delete
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;delete
+// Rules go into a namespaced Role rather than the ClusterRole: see CacheOptions.
+// "system" is the namespace placeholder kustomize rewrites.
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/status,namespace=system,verbs=get;update;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns/finalizers,namespace=system,verbs=update
+// +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,namespace=system,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods,namespace=system,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups="",resources=configmaps,namespace=system,verbs=get;list;watch;create;update;delete
 
 // Reconcile handles AgentRun reconciliation.
 //
@@ -1103,6 +1105,12 @@ func (r *AgentRunReconciler) buildEnvVars(
 			corev1.EnvVar{Name: "KONVEYOR_LLM_ENDPOINT", Value: gateway.Spec.Endpoint},
 			corev1.EnvVar{Name: "KONVEYOR_LLM_MODEL", Value: gateway.Spec.Model.Name},
 		)
+		// The Gateway's model tier, so the harness can adapt to the model
+		// it drives (e.g. extra scaffolding for an efficient-tier model).
+		// Set only when the Gateway declares one.
+		if tier := gateway.Spec.Model.Tier; tier != "" {
+			env = append(env, corev1.EnvVar{Name: "KONVEYOR_GATEWAY_TIER", Value: tier})
+		}
 
 		// Mount the gateway's credential Secret. A single-key
 		// credentialRef is a bearer-token-style credential injected as
@@ -1337,8 +1345,13 @@ func (r *AgentRunReconciler) resolveSkillVolumes(
 		}
 	}
 
+	cardRefs, err := r.skillCardRefsForTier(ctx, run, agent.Spec.SkillCards)
+	if err != nil {
+		return nil, err
+	}
+
 	// Resolve direct SkillCard refs.
-	for _, ref := range agent.Spec.SkillCards {
+	for _, ref := range cardRefs {
 		var sc konveyoriov1alpha1.SkillCard
 		if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Ref}, &sc); err != nil {
 			errs = append(errs, fmt.Sprintf("SkillCard %q: %v", ref.Ref, err))
@@ -1414,6 +1427,54 @@ func (r *AgentRunReconciler) resolveSkillVolumes(
 		return nil, fmt.Errorf("skill resolution failed: %s", strings.Join(errs, "; "))
 	}
 	return out, nil
+}
+
+// skillCardRefsForTier drops the refs limited to tiers the run's Gateway does
+// not declare. A ref that names tiers applies only when the run's Gateway
+// declares one of them, so one Agent can carry guidance a small model needs
+// without putting it in a frontier model's prompt. The Gateway is read only
+// when some ref names tiers.
+func (r *AgentRunReconciler) skillCardRefsForTier(
+	ctx context.Context,
+	run *konveyoriov1alpha1.AgentRun,
+	refs []konveyoriov1alpha1.AgentSkillCardRef,
+) ([]konveyoriov1alpha1.AgentSkillCardRef, error) {
+	tier, err := r.runTier(ctx, run, refs)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]konveyoriov1alpha1.AgentSkillCardRef, 0, len(refs))
+	for _, ref := range refs {
+		if len(ref.Tiers) > 0 && !slices.Contains(ref.Tiers, tier) {
+			log.FromContext(ctx).V(1).Info("skipping SkillCard for this model tier",
+				"skillCard", ref.Ref, "tiers", ref.Tiers, "gatewayTier", tier)
+			continue
+		}
+		kept = append(kept, ref)
+	}
+	return kept, nil
+}
+
+// runTier returns the model tier declared by the run's Gateway, or "" when no
+// ref is tier-limited (the Gateway is not read then) or the Gateway declares
+// none. By now validateGateway has filled in spec.gateway when the Agent has a
+// single one.
+func (r *AgentRunReconciler) runTier(
+	ctx context.Context,
+	run *konveyoriov1alpha1.AgentRun,
+	refs []konveyoriov1alpha1.AgentSkillCardRef,
+) (string, error) {
+	if !slices.ContainsFunc(refs, func(ref konveyoriov1alpha1.AgentSkillCardRef) bool {
+		return len(ref.Tiers) > 0
+	}) || run.Spec.Gateway == "" {
+		return "", nil
+	}
+	var gateway konveyoriov1alpha1.Gateway
+	key := types.NamespacedName{Namespace: run.Namespace, Name: run.Spec.Gateway}
+	if err := r.Get(ctx, key, &gateway); err != nil {
+		return "", fmt.Errorf("reading Gateway %q for its model tier: %w", run.Spec.Gateway, err)
+	}
+	return gateway.Spec.Model.Tier, nil
 }
 
 // defaultedSkillType fills in the load policy the SkillCard CRD defaults and a

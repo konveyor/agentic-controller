@@ -58,8 +58,9 @@ const (
 	operatorDeployment = "../../config/operator/deployment.yaml.j2"
 )
 
-// jinjaExpr matches a `{{ ... }}` Jinja substitution so it can be replaced with
-// a plain scalar, making the operator template parseable as YAML.
+// jinjaExpr matches a `{{ ... }}` Jinja substitution. Each one renders a whole
+// scalar, quotes included, so replacing it with a scalar makes the operator
+// template parseable as YAML.
 var jinjaExpr = regexp.MustCompile(`\{\{[^}]*\}\}`)
 
 func TestDeploymentContainerParity(t *testing.T) {
@@ -89,22 +90,25 @@ func managerContainer(t *testing.T, path string, stripJinja bool) corev1.Contain
 		t.Fatalf("read %s: %v", path, err)
 	}
 	if stripJinja {
-		// These defaults match roles/tackle/defaults/main.yml in the operator.
+		// What each expression renders to with the defaults from
+		// roles/tackle/defaults/main.yml in the operator.
 		// Require the resource, diagnostics and image-override variables so
 		// hardcoding a setting cannot silently remove its Tackle CR override.
 		templateDefaults := map[string]string{
-			"agentic_container_limits_cpu":      "500m",
-			"agentic_container_limits_memory":   "400Mi",
-			"agentic_container_requests_cpu":    "10m",
-			"agentic_container_requests_memory": "64Mi",
-			"agentic_metrics_bind_address":      ":8443",
-			"agentic_pprof_bind_address":        "0",
-			"agentic_memory_log_interval":       "30s",
-			// Optional image override: unset in the operator role, so it
-			// renders empty and the controller keeps its built-in default,
-			// matching the empty value in manager.yaml.
-			"agentic_verification_image | default('')":                                    "",
-			"(not (openshift_cluster | bool and agentic_metrics_enabled | bool)) | lower": "true",
+			"agentic_container_limits_cpu | string | to_json":      `"500m"`,
+			"agentic_container_limits_memory | string | to_json":   `"400Mi"`,
+			"agentic_container_requests_cpu | string | to_json":    `"10m"`,
+			"agentic_container_requests_memory | string | to_json": `"64Mi"`,
+
+			"('--metrics-bind-address=' ~ agentic_metrics_bind_address) | string | to_json": `"--metrics-bind-address=:8443"`,
+			"('--pprof-bind-address=' ~ agentic_pprof_bind_address) | string | to_json":     `"--pprof-bind-address=0"`,
+			"('--memory-log-interval=' ~ agentic_memory_log_interval) | string | to_json":   `"--memory-log-interval=30s"`,
+
+			// Optional image override: empty in the operator role, so the
+			// controller keeps its built-in default, matching the empty value
+			// in manager.yaml.
+			"agentic_verification_image | default('', true) | string | to_json":             `""`,
+			"(not (openshift_cluster | bool and agentic_metrics_enabled | bool)) | to_json": "true",
 		}
 		raw = jinjaExpr.ReplaceAllFunc(raw, func(expr []byte) []byte {
 			name := strings.TrimSpace(string(expr[2 : len(expr)-2]))
@@ -204,9 +208,9 @@ func mustYAML(t *testing.T, v any) string {
 // TestVerificationImageEnvDeclared pins the shipped default for the Gateway
 // verification image: the manager declares VERIFICATION_IMAGE so it can be
 // patched or `kubectl set env`-ed without a rebuild, and ships it empty so the
-// controller falls back to DefaultVerificationImage. Giving it a value here
-// would change the image every install runs, which is a release decision, not
-// a manifest tidy-up.
+// controller runs the Job on its own image (SKILL_LOADER_IMAGE). A value here
+// would pin every install to one image whatever controller it runs, which is
+// how release installs ended up verifying with main's :latest.
 func TestVerificationImageEnvDeclared(t *testing.T) {
 	c := managerContainer(t, managerManifest, false)
 	for _, env := range c.Env {
@@ -215,7 +219,7 @@ func TestVerificationImageEnvDeclared(t *testing.T) {
 		}
 		if env.Value != "" {
 			t.Errorf("%s sets VERIFICATION_IMAGE=%q; it must ship empty so the "+
-				"controller keeps its built-in default", managerManifest, env.Value)
+				"controller runs the Job on its own image", managerManifest, env.Value)
 		}
 		if env.ValueFrom != nil {
 			t.Errorf("%s sets VERIFICATION_IMAGE from a reference; a plain "+
