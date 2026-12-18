@@ -21,8 +21,10 @@ OPERATOR_REF="${OPERATOR_REF:-82efe82827189cea69520a9f5d31c170882b802f}"
 # The chart deploys tackle2-hub:latest unless told otherwise, so pinning the
 # operator alone does not pin Hub: a Hub change can still break this repo's CI
 # (tackle2-hub#1190 did, by requiring a CRD the pinned operator lacked). Pin the
-# image too, and bump the two together. This is tackle2-hub main 51cc9cf (#1190).
-HUB_IMAGE="${HUB_IMAGE:-quay.io/konveyor/tackle2-hub@sha256:b78dc2e399f9f9c0c351967655358a8bf48bcd96b1909e3a8e6825843adb2490}"
+# image too, and bump the two together. Pin a release tag, not a digest of a
+# main build: quay drops a build within days of its last tag moving off it, and
+# main builds are only ever tagged latest. The digest stops the tag moving.
+HUB_IMAGE="${HUB_IMAGE:-quay.io/konveyor/tackle2-hub:v0.11.1@sha256:12198ef0fe894c113cb85e4fd58212756f59395e66c699e8b392e8746eb76224}"
 KONVEYOR_NS="${KONVEYOR_NS:-konveyor-tackle}"
 AUTH_REQUIRED="${AUTH_REQUIRED:-false}"
 TIMEOUT="${TIMEOUT:-600s}"
