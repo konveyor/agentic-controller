@@ -19,14 +19,13 @@ AgentRun to trigger execution.
   runtime every run fails at `Init:CreateContainerError` — *invalid mount
   config for type "bind": field Source must not be empty* — whatever the
   Kubernetes version
-- An amd64 cluster, or images you build yourself. Two published images
-  are amd64-only by design (see [`images/README.md`](../images/README.md)):
-  the controller and `agentic-controller-agent`. Each fails on arm64 with
+- An amd64 cluster, or images you build yourself. The published
+  controller image is amd64-only by design (see
+  [`images/README.md`](../images/README.md)). It fails on arm64 with
   *no match for platform in manifest*, in three places — the manager
-  Deployment, the `skill-loader` init container (which runs the
-  controller image) and the Gateway verification Job — each redirectable
-  to a local build (`IMG=` for the first two, `VERIFICATION_IMAGE` for
-  the third). The skill bundle is
+  Deployment, the `skill-loader` init container and the Gateway
+  verification Job, which both run the controller image — and `IMG=`
+  redirects all three to a local build. The skill bundle is
   no longer one of them: `quay.io/konveyor/skills:latest` carries
   `linux/arm64` as of
   [#306](https://github.com/konveyor/agentic-controller/pull/306), so the
@@ -204,13 +203,42 @@ kubectl get pods -n agentic-controller-system
 > **Upgrading a running controller:** rerun `make deploy IMG=$IMG` rather
 > than restarting the pod or patching the Deployment's image. Two things are
 > versioned with the image and only `make deploy` re-applies them: the
-> manager ClusterRole, and the `SKILL_LOADER_IMAGE` env var (the image
+> manager roles, and the `SKILL_LOADER_IMAGE` env var (the image
 > carrying `/skill-loader`, normally the controller's own — kustomize keeps
 > it equal to the manager image). A bare `kubectl rollout restart` onto a
-> newer image crash-loops on the missing env var, and a stale ClusterRole
-> shows up as `Failed to watch ... forbidden` in the controller log. If you
-> manage the Deployment outside kustomize, set `SKILL_LOADER_IMAGE` to the
-> manager image yourself.
+> newer image crash-loops on the missing env var, and a stale role
+> shows up as `Failed to watch ... forbidden` in the controller log and a
+> pod that does not become ready. If you manage the Deployment outside
+> kustomize, set `SKILL_LOADER_IMAGE` to the manager image yourself.
+
+> **Which namespaces the controller serves.** `make deploy` keeps the
+> controller in a namespace of its own and lets it serve every other one,
+> which takes cluster-wide access to Secrets, ServiceAccounts, Roles and
+> RoleBindings, among others. Anyone who can run a pod in
+> `agentic-controller-system` can use that access, so keep that namespace to
+> administrators. The operator installs the controller next to the resources
+> it serves and grants it that namespace only; `POD_NAMESPACE` on the
+> Deployment tells it to watch nothing else. Resources in any other namespace
+> are ignored and never get a status. For the same in an overlay of your own,
+> leave out `config/all-namespaces`. The controller logs which it is doing at
+> startup.
+
+> **Upgrading from a controller that served every namespace.** This affects
+> operator installs, and overlays that use `config/rbac` and `config/manager`
+> without `config/default`. Before upgrading, list the agentic resources in
+> every namespace:
+>
+> ```bash
+> kubectl get gateways.konveyor.io,agents.konveyor.io,agentruns.konveyor.io,agentworkflows.konveyor.io,agentworkflowruns.konveyor.io,skillcards.konveyor.io,skillcollections.konveyor.io -A
+> ```
+>
+> Let active runs outside the controller's namespace finish, then recreate the
+> other resources, and the Secrets they use, in that namespace. Any left behind
+> keep their last status, so an old `Ready` there no longer means anything, and
+> finished runs are no longer cleaned up. They can still be deleted as usual.
+> If the Tackle CR sets `agentic_fqin` to an older controller image, remove it:
+> that image needs the cluster-wide access the upgrade takes away. An overlay
+> that has to keep serving every namespace must add `config/all-namespaces`.
 
 Deploy the default domain resources — the SkillCards and SkillCollection
 that make up the skill catalog, plus the Agents and the
@@ -255,9 +283,9 @@ kubectl apply -f dist/install.yaml
 
 ### Running on arm64
 
-The controller and `agentic-controller-agent` images published to quay
-are amd64-only ([`images/README.md`](../images/README.md)), so on an
-arm64 cluster those two need a local build. The skill bundle does not:
+The controller image published to quay is amd64-only
+([`images/README.md`](../images/README.md)), so on an arm64 cluster it
+needs a local build. The skill bundle does not:
 `quay.io/konveyor/skills:latest` is a manifest list covering
 `linux/amd64` and `linux/arm64` as of
 [#306](https://github.com/konveyor/agentic-controller/pull/306), so the
@@ -282,30 +310,11 @@ extra step. That init container is where both inputs meet — it *runs*
 the controller image you just built and *mounts* the skill bundle as an
 image volume — and the bundle half now needs nothing from you.
 
-Gateway verification (step 4) runs the agent image, which `make deploy`
-does not touch, so point the controller at your own build with
-`VERIFICATION_IMAGE` on the manager Deployment. Empty or unset keeps the
-published `quay.io/konveyor/agentic-controller-agent:latest`:
-
-```bash
-make controller-agent-push \
-  CONTROLLER_AGENT_IMG=$REG/agentic-controller-agent:dev
-kubectl set env deployment/agentic-controller-controller-manager \
-  -n agentic-controller-system \
-  VERIFICATION_IMAGE=$REG/agentic-controller-agent:dev
-```
-
-Run that after `make deploy`, not before: a redeploy reapplies the
-manifest's empty value and puts the default back.
-
-To skip the registry, `make controller-agent-build` under a `:dev` tag,
-load it onto the nodes (`minikube image load`, `kind load docker-image`)
-and set `VERIFICATION_IMAGE` to that tag — the Job runs
-`imagePullPolicy: IfNotPresent`, so a loaded image is used as-is.
-
-`hack/setup-e2e.sh` takes the older route on the Kind path: it builds the
-agent image, retags it `:latest` and loads it before deploying, so the
-built-in default resolves locally.
+Gateway verification (step 4) runs the same image: with
+`VERIFICATION_IMAGE` empty, as the manifest ships it, the controller runs
+the Job on `SKILL_LOADER_IMAGE`, so it too follows your build. Set
+`VERIFICATION_IMAGE` on the manager Deployment only to run the probe from
+a different image; it needs `sh`, `curl` and `grep`.
 
 **If you pin an older bundle tag.** The arm64 bundle starts at
 `:latest`; the published tags that predate it — `v0.11.0` with its alphas
@@ -726,8 +735,11 @@ means one or both of:
 - The Agents, Gateways, and credential Secrets were created in another
   namespace (often whatever the kubectl context defaulted to). Hub cannot
   see them from `konveyor-tackle`. Recreate them in the Hub namespace with
-  the `-n "$KONVEYOR_NS"` commands above; the cluster-scoped controller
-  reconciles them wherever they are.
+  the `-n "$KONVEYOR_NS"` commands above. A controller from `make deploy`
+  reconciles them wherever they are. The operator's serves only the Hub
+  namespace: anything created elsewhere is accepted by the cluster but stays
+  without a status. If `READY` or `PHASE` stays empty, check the namespace
+  first.
 
 Confirm with `kubectl auth can-i list agents.konveyor.io
 --as=system:serviceaccount:konveyor-tackle:tackle-hub -n konveyor-tackle`

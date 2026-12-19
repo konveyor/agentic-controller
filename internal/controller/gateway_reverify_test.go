@@ -95,7 +95,7 @@ func reverifyReconciler(t *testing.T, objs ...client.Object) (*GatewayReconciler
 		WithObjects(objs...).
 		WithStatusSubresource(&konveyoriov1alpha1.Gateway{}).
 		Build()
-	return &GatewayReconciler{Client: c, Scheme: scheme, apiReader: c}, c
+	return &GatewayReconciler{Client: c, Scheme: scheme, apiReader: c, VerificationImage: "test-image:latest"}, c
 }
 
 func verificationJobs(t *testing.T, c client.Client) []batchv1.Job {

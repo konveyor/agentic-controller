@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -30,25 +31,32 @@ import (
 	konveyoriov1alpha1 "github.com/konveyor/agentic-controller/api/v1alpha1"
 )
 
-// TestVerificationJobImage covers the two ends of the VerificationImage knob
-// that cmd/main.go fills from VERIFICATION_IMAGE: unset, the Job keeps the
-// compile-time default, so an upgrade that only adds the env var changes
-// nothing; set, every verification Job runs the configured image, which is how
-// a mirror, a private registry or a locally built arm64 agent image is reached
-// (konveyor/agentic-controller#305).
+// TestVerificationJobImage covers the VerificationImage knob that cmd/main.go
+// fills with VERIFICATION_IMAGE, or else the controller's own image
+// (SKILL_LOADER_IMAGE). Set, every verification Job runs that image, so a
+// release install verifies with the controller image it already ships and
+// mirrors (konveyor/agentic-controller#305). Unset, no Job is created: there
+// is no built-in tag to fall back to, because one tag compiled in would be the
+// same image on every release branch.
 func TestVerificationJobImage(t *testing.T) {
 	tests := []struct {
 		name       string
 		configured string
 		want       string
+		wantErr    bool
 	}{
 		{
-			name:       "unset falls back to the built-in default",
+			name:       "unset creates no Job",
 			configured: "",
-			want:       DefaultVerificationImage,
+			wantErr:    true,
 		},
 		{
-			name:       "configured image overrides the default",
+			name:       "the controller's image runs the Job",
+			configured: "quay.io/konveyor/agentic-controller:release-0.11",
+			want:       "quay.io/konveyor/agentic-controller:release-0.11",
+		},
+		{
+			name:       "an override runs the Job",
 			configured: "registry.example.com/mirror/agentic-controller-agent:v1",
 			want:       "registry.example.com/mirror/agentic-controller-agent:v1",
 		},
@@ -80,12 +88,22 @@ func TestVerificationJobImage(t *testing.T) {
 			r := &GatewayReconciler{Client: c, Scheme: scheme, VerificationImage: tt.configured}
 
 			const jobName = "gw-verify-test"
-			if err := r.createVerificationJob(context.Background(), gateway, jobName); err != nil {
+			err := r.createVerificationJob(context.Background(), gateway, jobName)
+			var job batchv1.Job
+			key := client.ObjectKey{Name: jobName, Namespace: gateway.Namespace}
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("createVerificationJob with no image: want an error, got nil")
+				}
+				if getErr := c.Get(context.Background(), key, &job); !apierrors.IsNotFound(getErr) {
+					t.Errorf("Job %s after the error: want NotFound, got %v", jobName, getErr)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("createVerificationJob: %v", err)
 			}
 
-			var job batchv1.Job
-			key := client.ObjectKey{Name: jobName, Namespace: gateway.Namespace}
 			if err := c.Get(context.Background(), key, &job); err != nil {
 				t.Fatalf("get Job %s: %v", jobName, err)
 			}

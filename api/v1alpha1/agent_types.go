@@ -169,6 +169,15 @@ type AgentSkillCardRef struct {
 	// Ref is the name of a SkillCard CR in the same namespace.
 	// +kubebuilder:validation:MinLength=1
 	Ref string `json:"ref"`
+
+	// Tiers limits this card to runs whose Gateway declares one of these
+	// model tiers in spec.model.tier, for example ["efficient"] for guidance
+	// only small models need. Empty means every run. A run whose Gateway
+	// declares no tier gets only the cards with no tiers.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:items:MinLength=1
+	Tiers []string `json:"tiers,omitempty"`
 }
 
 // AgentSkillCollectionRef references a SkillCollection by name.

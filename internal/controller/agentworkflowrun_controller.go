@@ -70,12 +70,12 @@ type AgentWorkflowRunReconciler struct {
 	apiReader client.Reader
 }
 
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflowruns,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflowruns/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflowruns/finalizers,verbs=update
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflows,verbs=get;list;watch
-// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns,verbs=get;list;watch;create
-// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflowruns,namespace=system,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflowruns/status,namespace=system,verbs=get;update;patch
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflowruns/finalizers,namespace=system,verbs=update
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentworkflows,namespace=system,verbs=get;list;watch
+// +kubebuilder:rbac:groups=konveyor.io,resources=agentruns,namespace=system,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups="",resources=events,namespace=system,verbs=create;patch
 
 // Reconcile handles AgentWorkflowRun reconciliation.
 //

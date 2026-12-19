@@ -50,7 +50,8 @@ type GatewayModel struct {
 	ContextWindow int64 `json:"contextWindow"`
 
 	// Tier is an optional label for the model's capability tier
-	// (e.g. "premium", "efficient").
+	// (e.g. "premium", "efficient"). An Agent's SkillCard refs can name
+	// tiers; a run loads such a card only when its Gateway's tier is listed.
 	// +optional
 	Tier string `json:"tier,omitempty"`
 }

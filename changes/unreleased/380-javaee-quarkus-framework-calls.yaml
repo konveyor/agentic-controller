@@ -1,0 +1,9 @@
+kind: enhancement
+description: >
+  The javaee-to-quarkus skill no longer lets an agent delete a class only
+  because no Java code calls it: message listeners, filters, timers and
+  lifecycle hooks are found by annotation, descriptor or their own
+  registration code, so before deleting one the agent names evidence that
+  nothing activates it, and otherwise migrates it and says activation is
+  unconfirmed. The messaging module shows how to convert a listener that
+  subscribes itself.

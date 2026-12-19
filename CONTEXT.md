@@ -36,7 +36,9 @@ ADR 0015.
 **Gateway** — An LLM service endpoint serving exactly one provider/model
 combination. Each Gateway declares a provider type (e.g. `anthropic`,
 `openai`, `gcp-vertex-ai`), an endpoint, credentials, and a single model
-with context window size and optional tier label. The provider type is
+with context window size and optional tier label (for example `efficient` or
+`premium`). An Agent's SkillCard reference can name tiers, and a run loads
+that card only when its Gateway declares one of them. The provider type is
 injected as `KONVEYOR_LLM_PROVIDER` so the harness can map credentials
 to provider-specific env vars (e.g. `ANTHROPIC_API_KEY`). The controller
 verifies connectivity on create/update. Gateway is Konveyor's model-selection
@@ -192,12 +194,14 @@ to runtime-specific configuration (e.g. `GOOSE_MAX_TURNS`,
 for cumulative cost and enforces cost limits via cancel-then-handoff.
 Turn limits are enforced by the runtime natively; the harness
 reserves 15-20% of the turn budget for a handoff prompt when the
-runtime stops. On exit, the harness writes usage data and its own
-verification record to `/dev/termination-log` as opaque JSON; the
+runtime stops. On exit, the harness writes usage data, its own
+verification record and a record of what it pushed (see Push Record)
+to `/dev/termination-log` as opaque JSON; the
 controller copies the blob to `AgentRunStatus.terminationData`
-verbatim and reads exactly two keys of it — `verification.status`,
-which it maps onto the `Verified` condition, and `verification.commit`,
-which it names in that condition's message (see Verification).
+verbatim and reads exactly three keys of it — `verification.status`,
+which it maps onto the `Verified` condition, `verification.commit`,
+which it names in that condition's message (see Verification), and
+`costCeiling`, which it maps onto the `CostCeilingEnforced` condition.
 Everything else, the per-command evidence included, stays
 uninterpreted.
 In both modes, the harness launches the agent
@@ -314,6 +318,24 @@ evidence from the controller — it stays in `terminationData` for the
 UI to render; `notRun` for a section whose content the harness dropped
 — unreadable is not absent, and `notRun` is the verdict enforcement
 ignores.
+
+**Push Record** — What a run left on the target branch, kept under the
+`push` key of the termination blob (#129): `pushed` (the remote branch
+holds commits this run put there, and the record names its tip),
+`noChanges` (this run added no commits to the branch, so the final push
+sent nothing; commits from an earlier stage or run can still be there) or `failed` (the final push returned an error). It also carries the branch, the
+commit the run started from, and how many commits the run added when
+that could be counted. It is the plan ladder's closing rung kept after
+the pod is gone, and the rung is built from it, so a viewer and a
+consumer of the finished run are told the same thing. It is a record,
+not an outcome: it changes neither the exit code nor `Succeeded`, so a
+run can be `Succeeded=True` and `noChanges`. Whether that should stay a
+success is ADR 0020's open question, and this is the fact it turns on.
+The controller does not read it.
+_Avoid_: reading an absent record as `noChanges` — absent means the
+run ended before its push, or the harness predates the record; reading
+any status but `pushed` as work from this run on the branch; reading
+`noChanges` as an empty branch.
 
 **Interrogation Record** — The committed file an Interrogation
 produces, `.konveyor/interrogation.md`: one block per decision carrying

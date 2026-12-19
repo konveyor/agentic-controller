@@ -53,6 +53,38 @@ mp.messaging.incoming.orders.address=orders
 
 Derive the channel name from the queue/topic name in the original `@ActivationConfigProperty`.
 
+### A listener that subscribes itself → @Incoming
+
+A class can `implements MessageListener` with no `@MessageDriven`: its own code looks up a connection
+factory and a destination through JNDI and calls `setMessageListener(this)`. Nothing else calls it, but
+it is a message consumer, not dead code (see "Keep code the framework calls" in `SKILL.md`). Convert it
+like an MDB: keep the `onMessage` logic, and drop the JNDI and connection code.
+
+```java
+// Before
+public class InventoryNotifier implements MessageListener {
+    @Inject CatalogService catalog;
+    public void init() throws NamingException, JMSException {
+        TopicConnectionFactory f = (TopicConnectionFactory) ctx.lookup("TCF");
+        Topic topic = (Topic) ctx.lookup("topic/orders");
+        // ... createTopicConnection(), createSubscriber(topic) ...
+        subscriber.setMessageListener(this);
+    }
+    public void onMessage(Message msg) { /* check stock, warn the supplier */ }
+}
+
+// After
+@ApplicationScoped
+public class InventoryNotifier {
+    @Inject CatalogService catalog;
+    @Incoming("orders")
+    public void onMessage(String body) { /* same logic */ }
+}
+```
+
+The channel name comes from the destination it looked up (`topic/orders` → `orders`). If another
+consumer already reads that channel, give this one its own channel on the same address.
+
 ### JMS Producer → @Outgoing / Emitter
 
 ```java
@@ -94,7 +126,9 @@ javax.jms.*              → REMOVE
 
 ## Build gate
 
-Run `mvn compile`. Common issues:
+Before you commit, run `/opt/skills/javaee-to-quarkus/scripts/check-compile` (see the build gate in `SKILL.md`): there must be no errors in the files this phase changed. Errors in classes that later phases migrate are expected; leave them.
+
+Common issues in this phase's files:
 - Missing `quarkus-smallrye-reactive-messaging-amqp` extension in pom.xml
 - `cannot find symbol @Incoming` — add the extension
 - `cannot find symbol Emitter` — add `@Channel` import from `org.eclipse.microprofile.reactive.messaging`

@@ -8,6 +8,7 @@
 #
 # Environment:
 #   OPERATOR_REF    tackle2-operator commit to install (pinned below)
+#   HUB_IMAGE       tackle2-hub image the operator deploys (pinned below)
 #   KONVEYOR_NS     namespace to install into (default konveyor-tackle)
 #   AUTH_REQUIRED   "true" to install with Hub authentication on (default false)
 #   TIMEOUT         how long to wait for Hub (default 600s)
@@ -16,7 +17,12 @@ set -euo pipefail
 
 # Pinned rather than tracking main, so an unrelated operator change cannot
 # break this repo's CI. Bump it deliberately.
-OPERATOR_REF="${OPERATOR_REF:-d57baa682a96be8ae329914e6e44e5271bba44a4}"
+OPERATOR_REF="${OPERATOR_REF:-82efe82827189cea69520a9f5d31c170882b802f}"
+# The chart deploys tackle2-hub:latest unless told otherwise, so pinning the
+# operator alone does not pin Hub: a Hub change can still break this repo's CI
+# (tackle2-hub#1190 did, by requiring a CRD the pinned operator lacked). Pin the
+# image too, and bump the two together. This is tackle2-hub main 51cc9cf (#1190).
+HUB_IMAGE="${HUB_IMAGE:-quay.io/konveyor/tackle2-hub@sha256:b78dc2e399f9f9c0c351967655358a8bf48bcd96b1909e3a8e6825843adb2490}"
 KONVEYOR_NS="${KONVEYOR_NS:-konveyor-tackle}"
 AUTH_REQUIRED="${AUTH_REQUIRED:-false}"
 TIMEOUT="${TIMEOUT:-600s}"
@@ -33,9 +39,17 @@ else
     git -C "${OPERATOR_DIR}" fetch -q --depth 1 origin "${OPERATOR_REF}"
     git -C "${OPERATOR_DIR}" checkout -q FETCH_HEAD
 
+    # The chart also ships a synced copy of this repo's konveyor.io CRDs and of
+    # the controller's cluster RBAC, under the same names. setup-e2e.sh has
+    # already installed the ones under test, and Helm refuses to adopt objects
+    # it did not create, so drop the chart's copies.
+    rm -f "${OPERATOR_DIR}"/helm/templates/crds/konveyor.io_*.yaml \
+        "${OPERATOR_DIR}"/helm/templates/rbac/agentic_*.yaml
+
     kubectl create namespace "${KONVEYOR_NS}" --dry-run=client -o yaml | kubectl apply -f -
     helm upgrade --install konveyor "${OPERATOR_DIR}/helm" \
         --namespace "${KONVEYOR_NS}" \
+        --set images.tackle_hub="${HUB_IMAGE}" \
         --wait --timeout "${TIMEOUT}"
 
     # The operator reconciles this into Hub and its database. Auth defaults to
