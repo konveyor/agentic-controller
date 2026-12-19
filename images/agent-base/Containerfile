@@ -41,11 +41,34 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y \
 
 ENV PATH="/root/.cargo/bin:${PATH}"
 
+# goose parses YAML with serde_yaml, which is archived and has no release that
+# bounds alias expansion. Build against a patched copy; the patch header has
+# the details. The patch lives outside the region CI hashes for its goose
+# cache key, so its checksum is pinned here: editing the patch without
+# updating this fails the build, and updating it changes the key.
+ARG SERDE_YAML_VERSION=0.9.34+deprecated
+ARG SERDE_YAML_SHA256=6a8b1a1a2ebf674015cc02edccce75287f1a0130d394307b36743c2f5d504b47
+ARG SERDE_YAML_PATCH_SHA256=4baf0e6b690019df1f5da3cfe3df93ccdbd7da4e73a8332450c3c1c69bdccf74
+COPY images/agent-base/patches/serde_yaml-alias-expansion.patch /src/
+RUN mkdir /src/serde_yaml && cd /src/serde_yaml \
+    && curl --proto '=https' --tlsv1.2 -sSfL -o /src/serde_yaml.crate \
+        "https://static.crates.io/crates/serde_yaml/serde_yaml-${SERDE_YAML_VERSION}.crate" \
+    && echo "${SERDE_YAML_SHA256}  /src/serde_yaml.crate" | sha256sum -c - \
+    && echo "${SERDE_YAML_PATCH_SHA256}  /src/serde_yaml-alias-expansion.patch" | sha256sum -c - \
+    && tar -xzf /src/serde_yaml.crate --strip-components=1 \
+    && patch -p1 --fuzz=0 < /src/serde_yaml-alias-expansion.patch
+
 # Build goose from source (BUILDING_LINUX.md)
+#
+# Cargo only warns when a [patch] goes unused, for example after goose moves to
+# another serde_yaml version, so check that goose really resolves to our copy.
 ARG GOOSE_VERSION=v1.62.0
 WORKDIR /src/goose
 RUN git clone https://github.com/aaif-goose/goose.git . \
     && git checkout ${GOOSE_VERSION} \
+    && mkdir -p /src/.cargo \
+    && printf '[patch.crates-io]\nserde_yaml = { path = "/src/serde_yaml" }\n' > /src/.cargo/config.toml \
+    && cargo tree -p goose-cli -i serde_yaml | grep -F '(/src/serde_yaml)' \
     && cargo build --release -p goose-cli --bin goose \
     && mv target/release/goose /usr/local/bin/goose
 

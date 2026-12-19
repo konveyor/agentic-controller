@@ -181,9 +181,11 @@ GOOSE_BUILD_ARG = $(if $(GOOSE_IMAGE),--build-arg GOOSE_IMAGE=$(GOOSE_IMAGE))
 # image built before a GOOSE_VERSION bump cannot be silently reused after one:
 # podman's default --pull=missing finds a stale :latest and says nothing, and
 # you debug the new goose against the old binary. CI never sees this default,
-# the action passes its own version+digest name.
+# the action passes its own version+digest name. The serde_yaml patch checksum
+# is in the tag for the same reason.
 GOOSE_DIST_VERSION := $(shell sed -n 's/^ARG GOOSE_VERSION=//p' images/agent-base/Containerfile | head -1)
-GOOSE_DIST_IMG ?= localhost/goose-dist:$(GOOSE_DIST_VERSION)
+GOOSE_DIST_PATCH := $(shell sed -n 's/^ARG SERDE_YAML_PATCH_SHA256=//p' images/agent-base/Containerfile | cut -c1-8)
+GOOSE_DIST_IMG ?= localhost/goose-dist:$(GOOSE_DIST_VERSION)-$(GOOSE_DIST_PATCH)
 
 .PHONY: goose-dist-build
 goose-dist-build: ## Build just the goose binary as a standalone image, for reuse as GOOSE_IMAGE.

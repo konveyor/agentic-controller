@@ -101,10 +101,11 @@ make goose-dist-build CONTAINER_TOOL=podman
 make agent-base-build CONTAINER_TOOL=podman GOOSE_IMAGE='$(GOOSE_DIST_IMG)'
 ```
 
-`GOOSE_DIST_IMG` defaults to `localhost/goose-dist:<the Containerfile's
-GOOSE_VERSION>`, so passing it by name rather than by value means a bump to
-`ARG GOOSE_VERSION` gives you a tag you have not built yet instead of silently
-reusing the old binary. Re-run `goose-dist-build` after any such bump.
+`GOOSE_DIST_IMG` defaults to `localhost/goose-dist:<version>-<patch>`, from the
+Containerfile's `GOOSE_VERSION` and the start of its `SERDE_YAML_PATCH_SHA256`.
+Passing it by name rather than by value means a change to either gives you a tag
+you have not built yet instead of silently reusing the old binary. Re-run
+`goose-dist-build` after any such change.
 
 Leave `GOOSE_IMAGE` unset and goose is compiled from source, which is what CI's
 release build does. `make agent-images-multiarch-build` ignores it deliberately:
