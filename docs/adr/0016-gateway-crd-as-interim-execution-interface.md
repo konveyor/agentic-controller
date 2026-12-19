@@ -144,6 +144,10 @@ It is a Konveyor custom resource, not an OpenShell Gateway Service.
   SDK rather than an HTTP endpoint (`aws-bedrock`, `gcp-vertex-ai`) have no
   such surface to probe, so they are marked `Ready` without one, with
   `reason=VerificationSkipped` and `connectionVerified` left false.
+  (Amended 2026-12-10: an endpoint that cannot be reached, answers 502, 503
+  or 504, or fails a probe without a diagnostic is not a settled verdict. The
+  controller probes it again after half the time it has been down, between
+  one and thirty minutes, measured from `status.lastProbeTime`.)
 - **An AgentRun selects exactly one Gateway.** Multi-model-per-run stays
   dropped — this half of ADR 0004 (and the retirement of
   `KONVEYOR_MODEL_<ROLE>_*`) is honoured, not superseded.
