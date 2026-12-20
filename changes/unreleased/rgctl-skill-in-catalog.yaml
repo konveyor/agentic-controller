@@ -1,0 +1,7 @@
+kind: feature
+description: >
+  Ship the four upstream rgctl skills in the catalog bundle — rgctl,
+  rgctl-migrate, rgctl-review and rgctl-vuln — so an agent answers structural,
+  migration-planning, review and CVE-reachability questions from the code
+  knowledge graph rather than by grepping. Vendored from github.com/rgctl/rgctl
+  (MIT) at a tag by hack/vendor-rgctl-skill.sh.
