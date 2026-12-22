@@ -141,6 +141,8 @@ reasoning. If there is no record and everything was clear, state "none".>
 <gotchas, special cases>
 ```
 
+Build and Test hold only the command, because the line is run as written. Put any comment about it under Notes.
+
 ### Rules for recorded decisions
 
 These apply when `.konveyor/interrogation.md` is present.
