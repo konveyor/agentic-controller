@@ -1,0 +1,5 @@
+kind: bugfix
+description: >
+  Plan verification now drops a remark in parentheses after a command instead
+  of running it, and reports a line the shell cannot parse as not measured
+  rather than as a failed command.

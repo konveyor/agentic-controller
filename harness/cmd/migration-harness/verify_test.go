@@ -197,7 +197,7 @@ func TestParsePlanVerification(t *testing.T) {
 			wantFound: true,
 			wantSteps: []planStep{
 				{Label: "Build", Command: "mvn clean package"},
-				{Label: "Test", Command: "mvn test"},
+				{Label: "Test", Command: "mvn test", Remark: "(if tests exist)"},
 				{Label: "Lint", Skip: "the plan names no command here"},
 			},
 		},
@@ -664,6 +664,86 @@ func TestVerifyUnwrapMarkdown(t *testing.T) {
 				t.Errorf("verifyUnwrapMarkdown(%q) = %q, want %q", tc.value, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestClassifyVerifyItemTrailingRemark(t *testing.T) {
+	requireShell(t)
+	cases := []struct {
+		name, value string
+		want        planStep
+	}{
+		{
+			// #359, from a real run.
+			name:  "a remark after the command",
+			value: "mvn clean package -DskipTests (then without -DskipTests to verify tests if desired)",
+			want: planStep{
+				Command: "mvn clean package -DskipTests",
+				Remark:  "(then without -DskipTests to verify tests if desired)",
+			},
+		},
+		{
+			name:  "a nested remark with an apostrophe and a full stop",
+			value: "npm test (don't add flags (yet)).",
+			want:  planStep{Command: "npm test", Remark: "(don't add flags (yet))"},
+		},
+		{
+			name:  "a code span and a remark holding shell characters",
+			value: "`mvn package` (unit tests; no integration tests)",
+			want:  planStep{Command: "mvn package", Remark: "(unit tests; no integration tests)"},
+		},
+		{
+			name:  "a subshell is part of the command",
+			value: "cd app && (mvn test)",
+			want:  planStep{Command: "cd app && (mvn test)"},
+		},
+		{
+			name:  "quoted parentheses are an argument",
+			value: "grep -q 'main (string)' 'a (1)'",
+			want:  planStep{Command: "grep -q 'main (string)' 'a (1)'"},
+		},
+		{
+			name:  "parentheses in the middle",
+			value: "mvn package (fast) -DskipTests",
+			want:  planStep{Command: "mvn package (fast) -DskipTests", Unreadable: true},
+		},
+		{
+			name:  "no space before the parentheses",
+			value: "ls file(1)",
+			want:  planStep{Command: "ls file(1)", Unreadable: true},
+		},
+		{
+			name:  "unbalanced",
+			value: "mvn test (if any",
+			want:  planStep{Command: "mvn test (if any", Unreadable: true},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.want.Label = "Build"
+			if got := classifyVerifyItem("Build", tc.value); got != tc.want {
+				t.Errorf("classifyVerifyItem(%q)\n got %+v\nwant %+v", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunPlanVerificationTrailingRemark(t *testing.T) {
+	requireShell(t)
+	dir, repo := writePlan(t, "## Verification\n- Build: true (then again with tests)\n")
+	v := runPlan(context.Background(), dir, repo, time.Minute, newRedactor())
+	if v.Status != verificationPassed {
+		t.Fatalf("status = %q (reason %q), want %q", v.Status, v.Reason, verificationPassed)
+	}
+	if c := v.Commands[0]; c.Command != "true" || !strings.Contains(c.Reason, "(then again with tests)") {
+		t.Errorf("Build = %+v, want `true` recorded with the remark it dropped", c)
+	}
+
+	dir, repo = writePlan(t, "## Verification\n- Build: true\n- Test: true (fast) again\n")
+	v = runPlan(context.Background(), dir, repo, time.Minute, newRedactor())
+	if v.Status != verificationIncomplete || !strings.Contains(v.Reason, "Test was not measured") {
+		t.Errorf("status = %q (reason %q), want %q naming the line sh cannot parse",
+			v.Status, v.Reason, verificationIncomplete)
 	}
 }
 

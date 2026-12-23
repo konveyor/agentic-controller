@@ -272,6 +272,11 @@ type planStep struct {
 	Label   string
 	Command string
 	Skip    string
+	// Remark is commentary the plan wrote after Command, which is not run.
+	Remark string
+	// Unreadable marks a Command that sh cannot parse. It is recorded as a
+	// gap, not run: the syntax error would say nothing about the tree.
+	Unreadable bool
 }
 
 // runnable reports whether this line is a command the harness will run.
@@ -381,7 +386,20 @@ func runPlanVerification(ctx context.Context, repo *gogit.Repository, cloneDir, 
 	v := &verification{Status: verificationPassed, Commit: target}
 	logging.Info("verification: checking commit %s, the tip of branch %s (%s per command, %s for the pass)",
 		shortSHA(target), branch, timeout, total)
+	var unread []string
 	for _, step := range parsed.Steps {
+		if step.Unreadable {
+			reason := "sh cannot parse this line, so it was not run"
+			logging.Err("verification: %s — %s: %s", step.Label, reason, red.redact(step.Command))
+			v.Commands = append(v.Commands, verificationStep{
+				Label:   step.Label,
+				Command: clipVerify(red.redact(step.Command), verifyCommandLen),
+				Status:  verifyStepSkipped,
+				Reason:  reason,
+			})
+			unread = append(unread, fmt.Sprintf("%s was not measured (%s)", step.Label, reason))
+			continue
+		}
 		if !step.runnable() {
 			logging.Info("verification: %s skipped — %s", step.Label, step.Skip)
 			v.Commands = append(v.Commands, verificationStep{
@@ -402,10 +420,14 @@ func runPlanVerification(ctx context.Context, repo *gogit.Repository, cloneDir, 
 			})
 			continue
 		}
-		v.Commands = append(v.Commands, runVerifyStep(passCtx, cloneDir, timeout, total, step, red))
+		recorded := runVerifyStep(passCtx, cloneDir, timeout, total, step, red)
+		if step.Remark != "" && recorded.Reason == "" {
+			recorded.Reason = clipVerify(red.redact("ran without the plan's remark "+step.Remark), verifyReasonLen)
+		}
+		v.Commands = append(v.Commands, recorded)
 	}
 
-	v.settle(red, gap, truncatedGap(parsed.Truncated))
+	v.settle(red, append(unread, gap, truncatedGap(parsed.Truncated))...)
 	return v
 }
 
@@ -823,6 +845,7 @@ func itemIndent(line string) int {
 // harness runs, and when it is not, records why.
 func classifyVerifyItem(label, value string) planStep {
 	step := planStep{Label: strings.Join(strings.Fields(label), " ")}
+	value, remark := splitTrailingRemark(value)
 	value = verifyUnwrapMarkdown(value)
 	switch first := verifyFirstWord(value); {
 	case verifyProseLabels[strings.ToLower(step.Label)]:
@@ -866,7 +889,47 @@ func classifyVerifyItem(label, value string) planStep {
 	default:
 		step.Command = value
 	}
+	if step.Command != "" {
+		step.Remark = remark
+		step.Unreadable = !shellParses(step.Command)
+	}
 	return step
+}
+
+// splitTrailingRemark takes a parenthetical off the end of a value sh cannot
+// parse, as in `mvn package -DskipTests (then with tests if desired)`. A value
+// sh can parse keeps its parentheses, so `cd app && (mvn test)` runs whole.
+func splitTrailingRemark(value string) (command, remark string) {
+	value = strings.TrimSpace(value)
+	end := strings.TrimSuffix(value, ".")
+	if !strings.HasSuffix(end, ")") || shellParses(value) {
+		return value, ""
+	}
+	depth := 0
+	for i := len(end) - 1; i > 0; i-- {
+		switch end[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+		}
+		if depth > 0 {
+			continue
+		}
+		command = strings.TrimSpace(end[:i])
+		if (end[i-1] == ' ' || end[i-1] == '\t') && shellParses(command) {
+			return command, end[i:]
+		}
+		break
+	}
+	return value, ""
+}
+
+// shellParses reports whether sh accepts the value's syntax. -n reads the
+// command without running it. With no sh to ask, the value is left to run.
+func shellParses(value string) bool {
+	var exitErr *exec.ExitError
+	return !errors.As(exec.Command("/bin/sh", "-n", "-c", value).Run(), &exitErr)
 }
 
 // verifyUnwrapMarkdown takes the Markdown off a Verification value, leaving
